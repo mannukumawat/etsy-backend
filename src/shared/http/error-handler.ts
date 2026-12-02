@@ -40,9 +40,13 @@ export function errorHandler(err: unknown, req: Request, res: Response, _next: N
     return res.status(mapped.status).json({ error: { code: mapped.code, message: mapped.message, issues: mapped.issues ?? [] } });
   }
   const reference = randomUUID().slice(0, 8);
-  const prismaCode = typeof err === 'object' && err !== null && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
+  const rawCode = typeof err === 'object' && err !== null && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
     ? (err as { code: string }).code
     : null;
+  // Prisma request codes are P followed by four digits. Node/Nodemailer also expose a `code`
+  // (for example ESOCKET/EAUTH); treating those as Prisma produced the misleading
+  // "database could not save this product" response on customer email endpoints.
+  const prismaCode = rawCode && /^P\d{4}$/.test(rawCode) ? rawCode : null;
   // Structured log (M19): one JSON line with the request ID so the operator can
   // correlate it with the request log. Only the short message is logged — never
   // the full error object (stacks can contain paths and payloads).
@@ -58,7 +62,7 @@ export function errorHandler(err: unknown, req: Request, res: Response, _next: N
     error: {
       code: 'server_error',
       message: prismaCode
-        ? `The database could not save this product (${prismaCode}). Reference: ${reference}.`
+        ? `The database request failed (${prismaCode}). Please try again. Reference: ${reference}.`
         : `Something went wrong on the server. Reference: ${reference}.`,
       issues: [],
     },

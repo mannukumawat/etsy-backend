@@ -4,12 +4,14 @@ import type { ProductInput } from './product.types.js';
 import { assertMediaExists } from '../media/media-reference.service.js';
 
 export async function assertProductReferencesExist(input: ProductInput) {
-  const category = await prisma.category.findUnique({ where: { id: input.categoryId }, select: { id: true, isActive: true } });
-  if (!category) throw badRequest('Choose an existing category.', [{ path: 'categoryId', message: 'Category not found.' }]);
-  if (input.status === 'active' && !category.isActive) {
-    throw conflict('Its category is inactive, so the product would stay hidden. Activate the category first.', [
-      { path: 'categoryId', message: 'Category is inactive.' },
-    ]);
+  if (input.categoryId) {
+    const category = await prisma.category.findUnique({ where: { id: input.categoryId }, select: { id: true, isActive: true } });
+    if (!category) throw badRequest('Choose an existing category.', [{ path: 'categoryId', message: 'Category not found.' }]);
+    if (input.status === 'active' && !category.isActive) {
+      throw conflict('Its category is inactive, so the product would stay hidden. Activate the category first.', [
+        { path: 'categoryId', message: 'Category is inactive.' },
+      ]);
+    }
   }
   await assertMediaExists(input.images.map((i) => i.mediaId));
   if (input.collectionId?.trim()) {

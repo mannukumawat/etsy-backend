@@ -19,3 +19,7 @@ export const contactUpdateSchema = z.object({
   note: z.string().max(2000).nullable().optional(),
 });
 export type ContactUpdateInput = z.infer<typeof contactUpdateSchema>;
+
+export const contactReplySchema = z.object({
+  message: z.string().trim().min(2, 'Write a reply.').max(5000, 'Reply is too long.'),
+});

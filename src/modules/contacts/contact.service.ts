@@ -1,6 +1,8 @@
 import { prisma } from '../../shared/database/prisma.js';
 import { notFound } from '../../shared/errors/http-error.js';
 import { sendMail } from '../../shared/mail/mailer.js';
+import { renderEmailTemplate } from '../../shared/mail/template-store.js';
+import { env } from '../../shared/config/env.js';
 import { randomHexId } from '../../shared/utils/ids.js';
 import { toAdminContactMessage, type RawContactMessage } from './contact.mapper.js';
 import type { ContactInput, ContactUpdateInput } from './contact.schema.js';
@@ -83,6 +85,29 @@ export async function updateContactMessage(row: RawContactMessage, { status, not
     newStatus, newNote, row.id,
   );
   return { ...toAdminContactMessage(row), status: newStatus, note: newNote };
+}
+
+export async function replyToContactMessage(row: RawContactMessage, message: string) {
+  const template = await renderEmailTemplate('contact_reply', {
+    name: row.name,
+    reply: message,
+    subject: row.subject,
+    reference: row.id,
+    originalMessage: row.message,
+  });
+  const result = await sendMail(
+    row.email,
+    template.subject,
+    template.text,
+    { html: template.html, replyTo: env.SMTP_USER },
+  );
+  if (!result.delivered) throw new Error('Email provider is not configured; reply was not sent.');
+  await prisma.$executeRawUnsafe(
+    `UPDATE contact_messages SET status = 'replied', reply = ?, repliedAt = NOW(3), updatedAt = NOW(3) WHERE id = ?`,
+    message,
+    row.id,
+  );
+  return toAdminContactMessage({ ...row, status: 'replied', reply: message, repliedAt: new Date(), updatedAt: new Date() });
 }
 
 export async function deleteContactMessage(id: string): Promise<void> {

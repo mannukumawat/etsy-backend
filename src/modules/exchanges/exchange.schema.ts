@@ -3,6 +3,7 @@ import { z } from 'zod';
 export const createExchangeSchema = z.object({
   orderId: z.string().min(1),
   lineId: z.string().min(1),
+  sourceExchangeRef: z.string().min(1).optional(),
   qty: z.number().int().min(1),
   reason: z.enum(['wrong_size', 'wrong_color', 'damaged', 'not_as_described', 'changed_mind', 'other']),
   note: z.string().max(1000).optional(),

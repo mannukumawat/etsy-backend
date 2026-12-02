@@ -95,8 +95,8 @@ describe('product write path: id remapping', () => {
     // A variant's option map must hold the SAME final ids that were just written for the option values.
     expect(mocks.tx.productVariant.createMany).toHaveBeenCalledWith({
       data: [
-        { id: 'p-mug--v-red', productId: 'p-mug', sku: 'MUG-RED', options: JSON.stringify({ 'p-mug__color': 'p-mug__color__red' }), price: 1500, salePrice: null, stock: 1, imageIds: '[]', position: 0 },
-        { id: 'p-mug--v-blue', productId: 'p-mug', sku: 'MUG-BLUE', options: JSON.stringify({ 'p-mug__color': 'p-mug__color__blue' }), price: 1500, salePrice: null, stock: 2, imageIds: '[]', position: 1 },
+        { id: 'p-mug--v-red', productId: 'p-mug', sku: 'MUG-RED', options: JSON.stringify({ 'p-mug__color': 'p-mug__color__red' }), price: 1500, salePrice: null, stock: 1, imageIds: '[]', isVisible: true, position: 0 },
+        { id: 'p-mug--v-blue', productId: 'p-mug', sku: 'MUG-BLUE', options: JSON.stringify({ 'p-mug__color': 'p-mug__color__blue' }), price: 1500, salePrice: null, stock: 2, imageIds: '[]', isVisible: true, position: 1 },
       ],
     });
     expect(mocks.tx.productSpec.createMany).toHaveBeenCalledWith({

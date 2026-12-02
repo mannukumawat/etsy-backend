@@ -277,6 +277,9 @@ export interface OrderLike {
   paymentReference: string | null;
   currency: string;
   customerId: string | null;
+  /** Exchange rate from USD to order currency (e.g. 84 for INR). Used to convert
+   *  refund amounts back to USD cents before crediting the wallet. */
+  currencyRate: number;
 }
 
 /**
@@ -344,7 +347,8 @@ export async function issueOrderRefund(
         recordedBy: actorEmail,
         note: input.note ?? null,
       });
-      await creditWallet(order.customerId!, input.amount, 'refund', walletRef, { orderId: order.id, tx });
+      const walletAmountUsdCents = Math.round(input.amount / order.currencyRate);
+      await creditWallet(order.customerId!, walletAmountUsdCents, 'refund', walletRef, { orderId: order.id, tx });
       await applyOrderRefundTotals(
         tx,
         order,

@@ -118,9 +118,9 @@ export async function rejectExchange(id: string, input: RejectExchangeInput, act
     // Release reserved qty
     const line = await tx.orderLine.findUnique({
       where: { id: row.order_line_id },
-      select: { exchangedQty: true },
+      select: { exchangedQty: true, variantId: true },
     });
-    if (line) {
+    if (line && (!line.variantId || row.original_variant_id === line.variantId)) {
       await tx.orderLine.update({
         where: { id: row.order_line_id },
         data: { exchangedQty: Math.max(0, line.exchangedQty - row.requested_qty) },
@@ -185,7 +185,7 @@ export async function recordExchangePayment(id: string, input: RecordPaymentInpu
  */
 async function refundNegativeDifference(
   row: ExchangeRequestRow,
-  order: { id: string; number: string; total: number; refundedTotal: number; paymentStatus: string; paymentMethod: string; paymentReference: string | null; currency: string; customerId: string | null },
+  order: { id: string; number: string; total: number; refundedTotal: number; paymentStatus: string; paymentMethod: string; paymentReference: string | null; currency: string; customerId: string | null; rateSnapshotJson: string },
   actor: OwnerActor,
 ): Promise<void> {
   const alreadyRefunded = await prisma.exchangeEvent.findFirst({
@@ -199,6 +199,7 @@ async function refundNegativeDifference(
   const refundAmount = Math.min(-row.price_difference, refundableOf(order));
   if (refundAmount <= 0) return;
 
+  const snap = JSON.parse(order.rateSnapshotJson) as { rates: Record<string, number> };
   const orderLike: OrderLike = {
     id: order.id,
     number: order.number,
@@ -209,6 +210,7 @@ async function refundNegativeDifference(
     paymentReference: order.paymentReference ?? '',
     currency: order.currency,
     customerId: order.customerId,
+    currencyRate: snap.rates[order.currency] ?? 1,
   };
   const method = order.paymentMethod === 'wallet' ? 'store_credit' : 'original';
   const view = await issueOrderRefund(

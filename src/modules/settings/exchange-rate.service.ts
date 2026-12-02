@@ -69,8 +69,18 @@ export function isRateStale(ratesUpdatedAt: Date | null | undefined, maxAgeMs: n
   return Date.now() - ratesUpdatedAt.getTime() > maxAgeMs;
 }
 
+let activeSync: Promise<RateSyncResult> | null = null;
+
 /** Refreshes every non-USD currency that has `autoRate` on. Throws (after recording the error) if no feed answers. */
 export async function syncLiveRates(): Promise<RateSyncResult> {
+  if (activeSync) return activeSync;
+  activeSync = runSyncLiveRates().finally(() => {
+    activeSync = null;
+  });
+  return activeSync;
+}
+
+async function runSyncLiveRates(): Promise<RateSyncResult> {
   const configs = await prisma.currencyConfig.findMany({ where: { settingsId: 'singleton', autoRate: true, code: { not: 'USD' } } });
   if (!configs.length) return { source: '', updated: [], skipped: [] };
 

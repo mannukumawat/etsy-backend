@@ -1,0 +1,11 @@
+import { PrismaClient } from '@prisma/client';
+const prisma = new PrismaClient();
+const total = await prisma.product.count();
+const noCat = await prisma.product.count({ where: { categoryId: null } });
+const withCat = await prisma.product.count({ where: { categoryId: { not: null } } });
+const totalVariants = await prisma.productVariant.count();
+console.log('Total products:', total);
+console.log('With category:', withCat);
+console.log('Without category:', noCat);
+console.log('Total variants (shown in inventory):', totalVariants);
+await prisma.$disconnect();

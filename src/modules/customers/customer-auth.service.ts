@@ -1,11 +1,12 @@
 import bcrypt from 'bcryptjs';
 import type { Response } from 'express';
 import jwt from 'jsonwebtoken';
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
 import { env } from '../../shared/config/env.js';
 import { prisma } from '../../shared/database/prisma.js';
-import { badRequest, conflict } from '../../shared/errors/http-error.js';
+import { badRequest, conflict, HttpError } from '../../shared/errors/http-error.js';
 import { sendMail } from '../../shared/mail/mailer.js';
+import { renderEmailTemplate } from '../../shared/mail/template-store.js';
 import { CUSTOMER_ISSUER, TOKEN_AUDIENCE, revokeToken, sweepExpiredRevocations } from '../../shared/auth/revocation.js';
 import { clearCsrfCookie, CUSTOMER_CSRF_COOKIE, issueCsrfCookie } from '../../shared/middleware/csrf.middleware.js';
 import { CUSTOMER_SESSION_COOKIE, type CustomerClaims } from '../../shared/middleware/customer-auth.middleware.js';
@@ -13,6 +14,87 @@ import { RESET_TOKEN_TTL_MS, newResetToken, sha256Hex } from '../../shared/utils
 import type { CustomerRegisterInput } from './customer.schema.js';
 
 export const hashPassword = (plain: string) => bcrypt.hash(plain, 10);
+
+export type CustomerOtpPurpose = 'register' | 'password_reset';
+const OTP_TTL_MS = 10 * 60_000;
+const OTP_DAY_MS = 24 * 60 * 60_000;
+const OTP_DAILY_LIMIT = 10;
+
+const normalizeEmail = (email: string) => email.trim().toLowerCase();
+const otpHash = (email: string, purpose: CustomerOtpPurpose, code: string) =>
+  createHmac('sha256', env.JWT_SECRET).update(`${purpose}:${normalizeEmail(email)}:${code}`).digest('hex');
+
+function otpMatches(expectedHex: string, actualHex: string) {
+  const expected = Buffer.from(expectedHex, 'hex');
+  const actual = Buffer.from(actualHex, 'hex');
+  return expected.length === actual.length && timingSafeEqual(expected, actual);
+}
+
+/** Sends a six-digit code. First resend unlocks after 30 seconds; later sends after 60 seconds.
+ * The database-backed 10-per-24-hour ceiling survives process restarts and multiple instances. */
+export async function requestCustomerOtp(emailInput: string, purpose: CustomerOtpPurpose) {
+  const email = normalizeEmail(emailInput);
+  const customer = await prisma.customer.findUnique({ where: { email } });
+  if (purpose === 'register' && customer) {
+    throw conflict('An account with this email already exists.', [{ path: 'email', message: 'Already registered.' }]);
+  }
+
+  const since = new Date(Date.now() - OTP_DAY_MS);
+  const [sendCount, latest] = await Promise.all([
+    prisma.customerAuthOtp.count({ where: { email, purpose, createdAt: { gte: since } } }),
+    prisma.customerAuthOtp.findFirst({ where: { email, purpose, createdAt: { gte: since } }, orderBy: { createdAt: 'desc' } }),
+  ]);
+  if (sendCount >= OTP_DAILY_LIMIT) {
+    throw new HttpError(429, 'otp_daily_limit', 'OTP limit reached. Please try again after 24 hours.');
+  }
+  if (latest) {
+    const cooldownSeconds = sendCount === 1 ? 30 : 60;
+    const remaining = Math.ceil((latest.createdAt.getTime() + cooldownSeconds * 1000 - Date.now()) / 1000);
+    if (remaining > 0) {
+      throw new HttpError(429, 'otp_cooldown', `Please wait ${remaining} seconds before requesting another code.`, [
+        { path: 'retryAfter', message: String(remaining) },
+      ]);
+    }
+  }
+
+  // Password recovery deliberately stays silent for unknown addresses to prevent account discovery.
+  if (purpose === 'password_reset' && !customer) return { retryAfterSeconds: sendCount === 0 ? 30 : 60 };
+
+  const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
+  const template = await renderEmailTemplate(
+    purpose === 'register' ? 'registration_otp' : 'password_reset_otp',
+    { code, expiresMinutes: '10', name: customer?.name ?? '' },
+  );
+  const otpRow = await prisma.customerAuthOtp.create({
+    data: { email, purpose, codeHash: otpHash(email, purpose, code), expiresAt: new Date(Date.now() + OTP_TTL_MS) },
+  });
+  try {
+    const delivery = await sendMail(
+      email,
+      template.subject,
+      template.text,
+      { html: template.html },
+    );
+    if (!delivery.delivered) throw new Error('Email provider did not accept the OTP email.');
+  } catch (error) {
+    // A failed delivery must not consume the user's cooldown/daily quota.
+    await prisma.customerAuthOtp.delete({ where: { id: otpRow.id } }).catch(() => {});
+    throw error;
+  }
+  return { retryAfterSeconds: sendCount === 0 ? 30 : 60 };
+}
+
+async function consumeCustomerOtp(emailInput: string, purpose: CustomerOtpPurpose, code: string) {
+  const email = normalizeEmail(emailInput);
+  const row = await prisma.customerAuthOtp.findFirst({
+    where: { email, purpose, usedAt: null, expiresAt: { gt: new Date() } },
+    orderBy: { createdAt: 'desc' },
+  });
+  if (!row || !otpMatches(row.codeHash, otpHash(email, purpose, code))) {
+    throw badRequest('The verification code is incorrect or has expired.', [{ path: 'otp', message: 'Invalid or expired code.' }]);
+  }
+  return row;
+}
 
 export function issueCustomerSession(res: Response, customer: { id: string; email: string; name: string }) {
   const token = jwt.sign({ sub: customer.id, email: customer.email, name: customer.name } satisfies CustomerClaims, env.JWT_SECRET, {
@@ -75,6 +157,38 @@ export async function registerCustomer(input: CustomerRegisterInput) {
   return prisma.customer.create({
     data: { name: input.name.trim(), email, phone: input.phone ?? '', passwordHash: await hashPassword(input.password) },
   });
+}
+
+export async function registerCustomerWithOtp(input: CustomerRegisterInput) {
+  const email = normalizeEmail(input.email);
+  const row = await consumeCustomerOtp(email, 'register', input.otp);
+  const existing = await prisma.customer.findUnique({ where: { email } });
+  if (existing) throw conflict('An account with this email already exists.', [{ path: 'email', message: 'Already registered.' }]);
+  const passwordHash = await hashPassword(input.password);
+  return prisma.$transaction(async (tx) => {
+    const consumed = await tx.customerAuthOtp.updateMany({ where: { id: row.id, usedAt: null }, data: { usedAt: new Date() } });
+    if (consumed.count !== 1) throw badRequest('This verification code has already been used.');
+    return tx.customer.create({ data: { name: input.name.trim(), email, phone: input.phone ?? '', passwordHash } });
+  });
+}
+
+export async function confirmPasswordResetWithOtp(emailInput: string, code: string, password: string, currentSessionToken?: string) {
+  const email = normalizeEmail(emailInput);
+  const customer = await prisma.customer.findUnique({ where: { email } });
+  // Same generic error as a bad code: do not reveal whether an account exists.
+  if (!customer) throw badRequest('The verification code is incorrect or has expired.', [{ path: 'otp', message: 'Invalid or expired code.' }]);
+  const row = await consumeCustomerOtp(email, 'password_reset', code);
+  const passwordHash = await hashPassword(password);
+  await prisma.$transaction(async (tx) => {
+    const consumed = await tx.customerAuthOtp.updateMany({ where: { id: row.id, usedAt: null }, data: { usedAt: new Date() } });
+    if (consumed.count !== 1) throw badRequest('This verification code has already been used.');
+    await tx.customer.update({ where: { id: customer.id }, data: { passwordHash } });
+    await tx.customerAuthOtp.updateMany({
+      where: { email, purpose: 'password_reset', id: { not: row.id }, usedAt: null },
+      data: { usedAt: new Date() },
+    });
+  });
+  if (currentSessionToken) await revokeToken(currentSessionToken, 'customer').catch(() => {});
 }
 
 /** Issues a one-hour reset link for the account, if there is one. Silent for unknown emails so the

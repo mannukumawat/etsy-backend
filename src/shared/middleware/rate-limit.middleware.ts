@@ -73,6 +73,16 @@ export const registerLimiter = rateLimit({
   handler: jsonHandler('Too many accounts created from this network recently. Please try again later.', REGISTER_WINDOW_MS),
 });
 
+/** OTP email requests: the exact per-email cooldown and 10/24h ceiling are persisted in MySQL.
+ * This coarser IP guard only stops one network from spraying codes across many addresses. */
+const OTP_REQUEST_IP_WINDOW_MS = 60 * 60_000;
+export const customerOtpRequestIpLimiter = rateLimit({
+  ...base,
+  windowMs: OTP_REQUEST_IP_WINDOW_MS,
+  limit: 30,
+  handler: jsonHandler('Too many verification-code requests from this network. Please try again later.', OTP_REQUEST_IP_WINDOW_MS),
+});
+
 /** Password-reset request: 5/hour per IP, 3/hour per target email (independent of whether the account
  *  exists — the route itself never reveals that either way). */
 const RESET_REQUEST_WINDOW_MS = 60 * 60_000;

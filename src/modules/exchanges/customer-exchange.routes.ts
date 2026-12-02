@@ -31,8 +31,8 @@ customerExchangesRouter.get(
 customerExchangesRouter.get(
   '/:ref',
   route(async (req, res) => {
-    const { row, events } = await getCustomerExchange(req.customer!.sub, req.params.ref);
-    res.json(toPublicExchange(row, events));
+    const { row, events, currency } = await getCustomerExchange(req.customer!.sub, req.params.ref);
+    res.json(toPublicExchange(row, events, currency));
   }),
 );
 

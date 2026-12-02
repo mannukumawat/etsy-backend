@@ -1,7 +1,7 @@
 import { isoDate } from '../../shared/utils/dates.js';
 import type { ExchangeEventRow, ExchangeRequestRow } from './exchange.types.js';
 
-export function toPublicExchange(r: ExchangeRequestRow, events: ExchangeEventRow[] = []) {
+export function toPublicExchange(r: ExchangeRequestRow, events: ExchangeEventRow[] = [], currency?: string) {
   return {
     id: r.id,
     reference: r.reference,
@@ -15,6 +15,7 @@ export function toPublicExchange(r: ExchangeRequestRow, events: ExchangeEventRow
     customerNote: r.customer_note,
     status: r.status,
     priceDifference: r.price_difference,
+    currency: currency ?? null,
     exchangeWindowDays: r.exchange_window_days,
     replacementCarrier: r.replacement_carrier,
     replacementTracking: r.replacement_tracking,

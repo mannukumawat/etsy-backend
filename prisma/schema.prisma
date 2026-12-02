@@ -103,7 +103,7 @@ model Product {
   shortDescriptionHi String   @default("") @db.Text
   descriptionEn      String   @default("") @db.Text
   descriptionHi      String   @default("") @db.Text
-  categoryId         String
+  categoryId         String?
   itemGroupId        String?
   navLinkId          String?
   /// Optional collection this product belongs to (M-P1). No storefront behaviour
@@ -145,7 +145,7 @@ model Product {
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt
 
-  category     Category         @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  category     Category?        @relation(fields: [categoryId], references: [id], onDelete: SetNull)
   itemGroup    ItemGroup?       @relation(fields: [itemGroupId], references: [id], onDelete: SetNull)
   navLink      NavLink?         @relation(fields: [navLinkId], references: [id], onDelete: SetNull)
   collection   Collection?      @relation(fields: [collectionId], references: [id], onDelete: SetNull)
@@ -224,6 +224,8 @@ model ProductVariant {
   stock     Int    @default(0)
   /// JSON array of media ids shown when this variant is selected.
   imageIds  String @default("[]") @db.Text
+  /// Hidden variants stay in the admin but are not offered on the storefront.
+  isVisible Boolean @default(true)
   position  Int    @default(0)
 
   product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
@@ -272,6 +274,8 @@ model StoreSettings {
   handlingMaxDays   Int      @default(3)
   maxQtyPerLine     Int      @default(10)
   lowStockThreshold Int      @default(5)
+  refundTax         Boolean  @default(true)
+  refundShipping    Boolean  @default(false)
   updatedAt         DateTime @updatedAt
 
   logo Media? @relation(fields: [logoId], references: [id], onDelete: SetNull)
@@ -382,6 +386,32 @@ model LanguageSettings {
   updatedAt       DateTime @updatedAt
 
   @@map("language_settings")
+}
+
+model SupportedLanguage {
+  id        String   @id @default(cuid())
+  code      String   @unique
+  name      String
+  enabled   Boolean  @default(true)
+  position  Int      @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("supported_languages")
+}
+
+model SupportedRegion {
+  id           String   @id @default(cuid())
+  code         String   @unique
+  name         String
+  languageCode String
+  currency     String
+  enabled      Boolean  @default(true)
+  position     Int      @default(0)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@map("supported_regions")
 }
 
 /// Stock adjustment log. Fields are a denormalized snapshot at the time of the adjustment (not FKed
@@ -566,6 +596,34 @@ model PasswordResetToken {
 
   @@index([customerId])
   @@map("password_reset_tokens")
+}
+
+/// Short-lived email verification codes for customer signup and password recovery.
+/// Only a keyed hash is stored; the six-digit code exists only in the email.
+model CustomerAuthOtp {
+  id         String    @id @default(cuid())
+  email      String
+  purpose    String
+  codeHash   String
+  expiresAt  DateTime
+  usedAt     DateTime?
+  createdAt  DateTime  @default(now())
+
+  @@index([email, purpose, createdAt])
+  @@index([expiresAt])
+  @@map("customer_auth_otps")
+}
+
+/// Admin-editable transactional email copy. The branded outer HTML remains code-owned;
+/// subject/body and supported placeholders are controlled from the admin panel.
+model EmailTemplate {
+  key         String   @id @db.VarChar(80)
+  label       String   @db.VarChar(120)
+  subject     String   @db.VarChar(200)
+  body        String   @db.Text
+  updatedAt   DateTime @updatedAt
+
+  @@map("email_templates")
 }
 
 /// A placed order. Line items, address and the currency-rate snapshot are copied in at checkout
@@ -887,6 +945,8 @@ model ContactMessage {
   message     String   @db.Text
   status      String   @default("unread") @db.VarChar(20) // unread | read | replied
   note        String?  @db.Text // internal admin note
+  reply       String?  @db.Text // latest email reply sent from the admin
+  repliedAt   DateTime?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 

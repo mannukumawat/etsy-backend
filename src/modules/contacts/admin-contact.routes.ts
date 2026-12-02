@@ -1,8 +1,8 @@
 import { Router } from 'express';
 import { route } from '../../shared/http/async-route.js';
 import { requireOwner } from '../../shared/middleware/auth.middleware.js';
-import { CONTACT_STATUSES, contactUpdateSchema } from './contact.schema.js';
-import { deleteContactMessage, findContactMessageOrThrow, listContactMessages, openContactMessage, updateContactMessage } from './contact.service.js';
+import { CONTACT_STATUSES, contactReplySchema, contactUpdateSchema } from './contact.schema.js';
+import { deleteContactMessage, findContactMessageOrThrow, listContactMessages, openContactMessage, replyToContactMessage, updateContactMessage } from './contact.service.js';
 
 export const adminContactsRouter = Router();
 adminContactsRouter.use(requireOwner);
@@ -34,6 +34,15 @@ adminContactsRouter.patch(
     const row = await findContactMessageOrThrow(req.params.id);
     const input = contactUpdateSchema.parse(req.body);
     res.json(await updateContactMessage(row, input));
+  }),
+);
+
+adminContactsRouter.post(
+  '/:id/reply',
+  route(async (req, res) => {
+    const row = await findContactMessageOrThrow(req.params.id);
+    const { message } = contactReplySchema.parse(req.body);
+    res.json(await replyToContactMessage(row, message));
   }),
 );
 

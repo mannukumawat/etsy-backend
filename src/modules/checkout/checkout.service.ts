@@ -1,4 +1,4 @@
-import { mediaUrl } from '../../shared/config/env.js';
+import { env, mediaUrl } from '../../shared/config/env.js';
 import { prisma } from '../../shared/database/prisma.js';
 import { badRequest } from '../../shared/errors/http-error.js';
 import { convertFromBase } from '../../shared/utils/currency.js';
@@ -8,7 +8,7 @@ import type { Buyer, ResolvedLine, StockIssue, WalletPreviewInfo } from './check
 import { calculateTotals, getShippingQuote, getShippingQuotes, getTaxRate } from './pricing.service.js';
 import { getBalance } from '../wallet/wallet.service.js';
 import { availableAfterHolds, reservedQuantities } from './stock-hold.service.js';
-import { isRateStale } from '../settings/exchange-rate.service.js';
+import { isRateStale, syncLiveRates } from '../settings/exchange-rate.service.js';
 import { logger } from '../../shared/observability/logger.js';
 
 // Server-calculated checkout: the client never computes a total that is trusted. Both /totals (a
@@ -32,21 +32,41 @@ async function loadPricingContext(currencyCode: string) {
   if (!Number.isFinite(currency.rate) || currency.rate <= 0) {
     throw badRequest('That currency is not available right now.', [{ path: 'currency', message: 'Exchange rate unavailable.' }]);
   }
-  // M12: stale-rate guard — a converted (non-USD) checkout must not price off rates
-  // older than 24h (MAX_RATE_AGE_MS). USD is the base currency (rate is 1 by
-  // definition) so it is never blocked. When rates were never synced at all
-  // (ratesUpdatedAt null — e.g. a fresh seed), checkout still proceeds on the seeded
-  // rates but logs loudly so the owner notices; refusing outright would brick every
-  // non-USD checkout until the first sync runs.
-  if (currencyCode !== 'USD') {
-    if (!currencySettings?.ratesUpdatedAt) {
+  let effectiveCurrencies = allCurrencies;
+  let effectiveCurrency = currency;
+  let effectiveRatesUpdatedAt = currencySettings?.ratesUpdatedAt ?? null;
+
+  // M12: stale-rate guard — a converted (non-USD) auto-synced checkout must not price off rates
+  // older than 24h (MAX_RATE_AGE_MS). If the scheduled sync missed a window (e.g. cold sleep on
+  // shared hosting), trigger one deduplicated on-demand sync before failing checkout.
+  if (currencyCode !== 'USD' && currency.autoRate) {
+    if (!effectiveRatesUpdatedAt) {
       logger.warn('exchange rates never synced, pricing checkout off seeded rates', { currency: currencyCode });
-    } else if (isRateStale(currencySettings.ratesUpdatedAt)) {
-      throw badRequest('Exchange rates are stale (last sync over 24 hours ago). Please try again later.', [{ path: 'currency', message: 'Exchange rates are stale.' }]);
+    } else if (isRateStale(effectiveRatesUpdatedAt)) {
+      if (env.CURRENCY_AUTO_SYNC !== 'false') {
+        try {
+          await syncLiveRates();
+          const [freshCurrencies, freshSettings] = await Promise.all([
+            prisma.currencyConfig.findMany({ where: { settingsId: 'singleton' } }),
+            prisma.currencySettings.findUnique({ where: { id: 'singleton' }, select: { ratesUpdatedAt: true } }),
+          ]);
+          effectiveCurrencies = freshCurrencies;
+          effectiveCurrency = freshCurrencies.find((c) => c.code === currencyCode && c.enabled) ?? currency;
+          effectiveRatesUpdatedAt = freshSettings?.ratesUpdatedAt ?? effectiveRatesUpdatedAt;
+        } catch (e) {
+          logger.warn('on-demand live exchange-rate sync failed during checkout', {
+            currency: currencyCode,
+            error: e instanceof Error ? e.message : String(e),
+          });
+        }
+      }
+      if (isRateStale(effectiveRatesUpdatedAt)) {
+        throw badRequest('Exchange rates are stale (last sync over 24 hours ago). Please try again later.', [{ path: 'currency', message: 'Exchange rates are stale.' }]);
+      }
     }
   }
   return {
-    currency, allCurrencies, zones: shipping.zones, taxRules: tax.rules, defaultTaxRate: tax.defaultRate, pricesIncludeTax: tax.pricesIncludeTax,
+    currency: effectiveCurrency, allCurrencies: effectiveCurrencies, zones: shipping.zones, taxRules: tax.rules, defaultTaxRate: tax.defaultRate, pricesIncludeTax: tax.pricesIncludeTax,
     // M-S2: free-shipping threshold in USD minor units (null = no threshold).
     freeShippingThreshold: shipping.freeShippingThreshold ?? null,
     // M-S1: the live per-line quantity cap the owner set in Store settings (default 10).
@@ -83,7 +103,7 @@ async function resolveLines(
 
   for (const line of lines) {
     const variant = variants.find((v) => v.id === line.variantId && v.productId === line.productId);
-    if (!variant || variant.product.status !== 'active' || !variant.product.category.isActive) {
+    if (!variant || variant.isVisible === false || variant.product.status !== 'active' || (variant.product.category && !variant.product.category.isActive)) {
       throw badRequest('One of the items in your cart is no longer available.', [{ path: 'lines', message: 'Unavailable.' }]);
     }
     const available = availableAfterHolds(variant.stock, reserved.get(line.variantId) ?? 0);
@@ -139,7 +159,7 @@ export async function computePreview(input: CheckoutTotalsInput, customerKey: st
     if (!coupon) couponError = 'This coupon code does not exist.';
     else {
       const priorUses = await prisma.couponRedemption.count({ where: { couponId: coupon.id, customerKey } });
-      const cartLines: CartLineForCoupon[] = resolved.map((l) => ({ productId: l.productId, categoryId: l.categoryId, lineTotal: l.lineTotalConverted }));
+      const cartLines: CartLineForCoupon[] = resolved.map((l) => ({ productId: l.productId, categoryId: l.categoryId ?? '', lineTotal: l.lineTotalConverted }));
       const evaluation = evaluateCoupon(coupon, cartLines, context.currency, new Date(), priorUses);
       if (!evaluation.ok) couponError = evaluation.error ?? 'This coupon cannot be applied.';
       else discount = evaluation.discount;
@@ -210,7 +230,7 @@ export async function validateCheckoutCoupon(input: ValidateCouponInput, buyer: 
   if (!coupon) return { valid: false, error: 'This coupon code does not exist.', discount: 0 };
 
   const priorUses = await prisma.couponRedemption.count({ where: { couponId: coupon.id, customerKey: customerKeyFor(buyer) } });
-  const cartLines: CartLineForCoupon[] = resolved.map((l) => ({ productId: l.productId, categoryId: l.categoryId, lineTotal: l.lineTotalConverted }));
+  const cartLines: CartLineForCoupon[] = resolved.map((l) => ({ productId: l.productId, categoryId: l.categoryId ?? '', lineTotal: l.lineTotalConverted }));
   const evaluation = evaluateCoupon(coupon, cartLines, currency, new Date(), priorUses);
   return evaluation.ok ? { valid: true, error: null, discount: evaluation.discount } : { valid: false, error: evaluation.error, discount: 0 };
 }

@@ -17,7 +17,7 @@ export interface WalletPreviewInfo {
 export interface ResolvedLine {
   productId: string;
   variantId: string;
-  categoryId: string;
+  categoryId: string | null;
   quantity: number;
   unitPriceConverted: number;
   lineTotalConverted: number;

@@ -32,6 +32,19 @@ export function buildProductImportTemplate(): Buffer {
       stock: 3,
       size_label: '2x3 Ft Kilim Rug (₹ 4,407)',
       size_price_inr: 4407,
+      item_group: '',
+      nav_link: '',
+      tags: 'Kilim Rug, Handwoven, Wool',
+      seo_title: '',
+      seo_description: '',
+      materials: 'Hemp, jute, wool',
+      care: 'Dry clean only',
+      is_featured: '',
+      is_bestseller: '',
+      is_new: '',
+      returns_allowed: 'yes',
+      exchange_allowed: 'yes',
+      return_days: 7,
     },
     {
       product_name: 'Natural Wool Kilim Rug - Charcoal Geometric',
@@ -42,6 +55,7 @@ export function buildProductImportTemplate(): Buffer {
       stock: 3,
       size_label: '4x6 Ft Kilim Rug (₹ 16,353)',
       size_price_inr: 16353,
+      item_group: '', nav_link: '', tags: '', seo_title: '', seo_description: '', materials: '', care: '', is_featured: '', is_bestseller: '', is_new: '', returns_allowed: '', exchange_allowed: '', return_days: '',
     },
     {
       product_name: 'Natural Wool Kilim Rug - Charcoal Geometric',
@@ -52,6 +66,7 @@ export function buildProductImportTemplate(): Buffer {
       stock: 3,
       size_label: '6x9 Ft Kilim Rug (₹ 26,746)',
       size_price_inr: 26746,
+      item_group: '', nav_link: '', tags: '', seo_title: '', seo_description: '', materials: '', care: '', is_featured: '', is_bestseller: '', is_new: '', returns_allowed: '', exchange_allowed: '', return_days: '',
     },
     {
       product_name: 'Cotton Yoga Mat - Natural',
@@ -62,6 +77,19 @@ export function buildProductImportTemplate(): Buffer {
       stock: 10,
       size_label: '',
       size_price_inr: 1800,
+      item_group: '',
+      nav_link: '',
+      tags: 'Yoga Mat, Cotton, Handwoven',
+      seo_title: '',
+      seo_description: '',
+      materials: '100% cotton',
+      care: 'Machine wash cold',
+      is_featured: 'yes',
+      is_bestseller: '',
+      is_new: '',
+      returns_allowed: 'yes',
+      exchange_allowed: 'no',
+      return_days: 7,
     },
   ];
 
@@ -73,6 +101,11 @@ export function buildProductImportTemplate(): Buffer {
     { wch: 50 }, { wch: 20 }, { wch: 45 },
     { wch: 12 }, { wch: 12 }, { wch: 8 },
     { wch: 35 }, { wch: 16 },
+    { wch: 20 }, { wch: 20 }, { wch: 30 },
+    { wch: 30 }, { wch: 50 },
+    { wch: 30 }, { wch: 30 },
+    { wch: 12 }, { wch: 14 }, { wch: 10 },
+    { wch: 16 }, { wch: 16 }, { wch: 12 },
   ];
   XLSX.utils.book_append_sheet(wb, ws, 'Products');
 
@@ -86,7 +119,20 @@ export function buildProductImportTemplate(): Buffer {
     { column: 'stock', required: 'no', description: 'Stock quantity for this size. Default 10 if blank. Must be a whole number of 0 or more.' },
     { column: 'size_label', required: 'no', description: 'Size option label. E.g. "2x3 Ft Kilim Rug". A ₹ price in the label is display text only — it never sets the price.' },
     { column: 'size_price_inr', required: 'no', description: 'Price for this size in INR. ALWAYS wins over any price written in the size label; falls back to mrp_inr when blank.' },
-    { column: '—', required: '—', description: 'Imports are saved as DRAFTS: add images and a short description in the product editor, then activate. Re-importing the same product updates it instead of creating a duplicate. Rows with errors are skipped and listed in the import report.' },
+    { column: 'item_group', required: 'no', description: 'Item group name (must match an existing item group exactly). Leave blank to skip.' },
+    { column: 'nav_link', required: 'no', description: 'Nav link label (must match an existing nav link exactly). Leave blank to skip.' },
+    { column: 'tags', required: 'no', description: 'Comma-separated tags. E.g. "Kilim Rug, Handwoven, Wool". Defaults to the category name if blank.' },
+    { column: 'seo_title', required: 'no', description: 'SEO page title. Leave blank to use the product name.' },
+    { column: 'seo_description', required: 'no', description: 'SEO meta description.' },
+    { column: 'materials', required: 'no', description: 'Materials used. E.g. "Hemp, jute, wool".' },
+    { column: 'care', required: 'no', description: 'Care instructions. E.g. "Machine wash cold, dry flat".' },
+    { column: 'is_featured', required: 'no', description: '"yes" to mark as featured. Leave blank for no.' },
+    { column: 'is_bestseller', required: 'no', description: '"yes" to mark as bestseller. Leave blank for no.' },
+    { column: 'is_new', required: 'no', description: '"yes" to mark as new arrival. Leave blank for no.' },
+    { column: 'returns_allowed', required: 'no', description: '"yes" or "no". Leave blank to use the store default.' },
+    { column: 'exchange_allowed', required: 'no', description: '"yes" or "no". Leave blank to use the store default.' },
+    { column: 'return_days', required: 'no', description: 'Number of days allowed for returns. E.g. 7. Leave blank to use the store default.' },
+    { column: '—', required: '—', description: 'New products are saved as DRAFTS (add images in the product editor, then activate). Re-importing the same product_name UPDATES it. Rows with errors are skipped and listed in the import report.' },
   ];
   const wsi = XLSX.utils.json_to_sheet(instructions);
   wsi['!cols'] = [{ wch: 18 }, { wch: 10 }, { wch: 70 }];
@@ -183,7 +229,7 @@ export async function exportProductsWorkbook(filters?: ProductListQuery): Promis
       }) : undefined;
       rows.push({
         product_name: p.nameEn,
-        category: p.category.nameEn,
+        category: p.category?.nameEn ?? '',
         description: p.descriptionEn,
         mrp_inr: usdMinorToInrRupees(p.basePrice, inr),
         sale_inr: p.baseSalePrice ? usdMinorToInrRupees(p.baseSalePrice, inr) : '',

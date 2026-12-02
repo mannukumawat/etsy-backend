@@ -45,6 +45,8 @@ export async function saveStoreSettings(input: StoreSettingsInput, actor: string
     socialInstagram: input.social.instagram, socialPinterest: input.social.pinterest, socialFacebook: input.social.facebook, socialYoutube: input.social.youtube,
     handlingMinDays: input.handlingDays.min, handlingMaxDays: input.handlingDays.max,
     maxQtyPerLine: input.maxQtyPerLine, lowStockThreshold: input.lowStockThreshold,
+    ...(input.refundTax !== undefined ? { refundTax: input.refundTax } : {}),
+    ...(input.refundShipping !== undefined ? { refundShipping: input.refundShipping } : {}),
   };
   await prisma.$transaction(async (tx) => {
     await tx.storeSettings.upsert({ where: { id: 'singleton' }, create: { id: 'singleton', ...data }, update: data });
@@ -131,11 +133,150 @@ export async function refreshLiveCurrencyRates() {
 // Checkout ITSELF never trusts the public settings: /api/checkout/totals recomputes shipping/tax
 // server-side from the same tables, so a tampered client value can never change what an order is
 // actually charged.
+export async function loadLanguages() {
+  return prisma.supportedLanguage.findMany({ orderBy: { position: 'asc' } });
+}
+
+export async function saveLanguages(items: Array<{ code: string; name: string; enabled: boolean; position: number }>, _actor?: string) {
+  await prisma.$transaction(async (tx) => {
+    for (const item of items) {
+      await tx.supportedLanguage.upsert({
+        where: { code: item.code },
+        create: { id: `lang_${Date.now()}_${item.code.replace(/[^a-z0-9]/gi, '_')}`, code: item.code, name: item.name, enabled: item.enabled, position: item.position },
+        update: { name: item.name, enabled: item.enabled, position: item.position },
+      });
+    }
+    const codes = items.map((i) => i.code);
+    await tx.supportedLanguage.deleteMany({ where: { code: { notIn: codes } } });
+  });
+  return loadLanguages();
+}
+
+export async function loadRegions() {
+  return prisma.supportedRegion.findMany({ orderBy: { position: 'asc' } });
+}
+
+export async function saveLocales(
+  items: Array<{ regionCode: string; regionName: string; langCode: string; langName: string; currency: string; enabled: boolean; position: number }>,
+  _actor?: string,
+) {
+  await prisma.$transaction(async (tx) => {
+    // Upsert regions
+    for (const item of items) {
+      await tx.supportedRegion.upsert({
+        where: { code: item.regionCode },
+        create: { id: `reg_${Date.now()}_${item.regionCode}`, code: item.regionCode, name: item.regionName, languageCode: item.langCode, currency: item.currency, enabled: item.enabled, position: item.position },
+        update: { name: item.regionName, languageCode: item.langCode, currency: item.currency, enabled: item.enabled, position: item.position },
+      });
+    }
+    const regionCodes = items.map((i) => i.regionCode);
+    await tx.supportedRegion.deleteMany({ where: { code: { notIn: regionCodes } } });
+
+    // Auto-sync languages from unique langCodes in regions
+    const seenLangs = new Map<string, { name: string; enabled: boolean; position: number }>();
+    for (const item of items) {
+      if (!seenLangs.has(item.langCode)) {
+        seenLangs.set(item.langCode, { name: item.langName, enabled: item.enabled, position: item.position });
+      }
+    }
+    let langPos = 0;
+    for (const [code, meta] of seenLangs) {
+      await tx.supportedLanguage.upsert({
+        where: { code },
+        create: { id: `lang_${Date.now()}_${code.replace(/[^a-z0-9]/gi, '_')}`, code, name: meta.name, enabled: meta.enabled, position: langPos++ },
+        update: { name: meta.name, enabled: meta.enabled, position: langPos++ },
+      });
+    }
+    const langCodes = [...seenLangs.keys()];
+    await tx.supportedLanguage.deleteMany({ where: { code: { notIn: langCodes } } });
+
+    // Auto-add new currencies to currency_configs so they appear in Currencies settings
+    const uniqueCurrencies = [...new Set(items.map((i) => i.currency))];
+    // Known currency metadata (name, fractionDigits for zero-decimal currencies)
+    const CURRENCY_META: Record<string, { name: string; fractionDigits: number }> = {
+      INR: { name: 'Indian Rupee', fractionDigits: 2 },
+      USD: { name: 'US Dollar', fractionDigits: 2 },
+      GBP: { name: 'British Pound', fractionDigits: 2 },
+      EUR: { name: 'Euro', fractionDigits: 2 },
+      AUD: { name: 'Australian Dollar', fractionDigits: 2 },
+      CAD: { name: 'Canadian Dollar', fractionDigits: 2 },
+      CHF: { name: 'Swiss Franc', fractionDigits: 2 },
+      JPY: { name: 'Japanese Yen', fractionDigits: 0 },
+      CNY: { name: 'Chinese Yuan', fractionDigits: 2 },
+      SGD: { name: 'Singapore Dollar', fractionDigits: 2 },
+      AED: { name: 'UAE Dirham', fractionDigits: 2 },
+      SAR: { name: 'Saudi Riyal', fractionDigits: 2 },
+      BRL: { name: 'Brazilian Real', fractionDigits: 2 },
+      MXN: { name: 'Mexican Peso', fractionDigits: 2 },
+      ZAR: { name: 'South African Rand', fractionDigits: 2 },
+      NZD: { name: 'New Zealand Dollar', fractionDigits: 2 },
+      KRW: { name: 'South Korean Won', fractionDigits: 0 },
+      RUB: { name: 'Russian Ruble', fractionDigits: 2 },
+      PLN: { name: 'Polish Złoty', fractionDigits: 2 },
+      SEK: { name: 'Swedish Krona', fractionDigits: 2 },
+      NOK: { name: 'Norwegian Krone', fractionDigits: 2 },
+      DKK: { name: 'Danish Krone', fractionDigits: 2 },
+      THB: { name: 'Thai Baht', fractionDigits: 2 },
+      IDR: { name: 'Indonesian Rupiah', fractionDigits: 0 },
+      MYR: { name: 'Malaysian Ringgit', fractionDigits: 2 },
+      PHP: { name: 'Philippine Peso', fractionDigits: 2 },
+      PKR: { name: 'Pakistani Rupee', fractionDigits: 2 },
+      BDT: { name: 'Bangladeshi Taka', fractionDigits: 2 },
+      HKD: { name: 'Hong Kong Dollar', fractionDigits: 2 },
+      TWD: { name: 'New Taiwan Dollar', fractionDigits: 0 },
+      EGP: { name: 'Egyptian Pound', fractionDigits: 2 },
+      NGN: { name: 'Nigerian Naira', fractionDigits: 2 },
+      KES: { name: 'Kenyan Shilling', fractionDigits: 2 },
+      GHS: { name: 'Ghanaian Cedi', fractionDigits: 2 },
+      ILS: { name: 'Israeli Shekel', fractionDigits: 2 },
+      TRY: { name: 'Turkish Lira', fractionDigits: 2 },
+    };
+    // Ensure CurrencySettings singleton exists
+    await tx.currencySettings.upsert({
+      where: { id: 'singleton' },
+      create: { id: 'singleton', base: 'USD' },
+      update: {},
+    });
+    for (const code of uniqueCurrencies) {
+      const meta = CURRENCY_META[code] ?? { name: code, fractionDigits: 2 };
+      const existing = await tx.currencyConfig.findFirst({ where: { settingsId: 'singleton', code } });
+      if (!existing) {
+        await tx.currencyConfig.create({
+          data: {
+            settingsId: 'singleton', code, name: meta.name,
+            enabled: false, rate: code === 'USD' ? 1 : 0, autoRate: code !== 'USD',
+            fractionDigits: meta.fractionDigits, roundingIncrement: meta.fractionDigits === 0 ? 1 : 100,
+          },
+        });
+      }
+    }
+
+  });
+  return loadRegions();
+}
+
+export async function saveRegions(items: Array<{ code: string; name: string; languageCode: string; currency: string; enabled: boolean; position: number }>, _actor?: string) {
+  await prisma.$transaction(async (tx) => {
+    for (const item of items) {
+      await tx.supportedRegion.upsert({
+        where: { code: item.code },
+        create: { id: `reg_${Date.now()}_${item.code}`, code: item.code, name: item.name, languageCode: item.languageCode, currency: item.currency, enabled: item.enabled, position: item.position },
+        update: { name: item.name, languageCode: item.languageCode, currency: item.currency, enabled: item.enabled, position: item.position },
+      });
+    }
+    const codes = items.map((i) => i.code);
+    await tx.supportedRegion.deleteMany({ where: { code: { notIn: codes } } });
+  });
+  return loadRegions();
+}
+
 export async function getPublicSettings() {
-  const [store, currencies, shipping] = await Promise.all([
+  const [store, currencies, shipping, languages, regions] = await Promise.all([
     prisma.storeSettings.findUniqueOrThrow({ where: { id: 'singleton' } }),
     prisma.currencySettings.findUniqueOrThrow({ where: { id: 'singleton' }, include: { currencies: { where: { enabled: true } } } }),
     prisma.shippingSettings.findUniqueOrThrow({ where: { id: 'singleton' }, include: { zones: { orderBy: { position: 'asc' } } } }),
+    prisma.supportedLanguage.findMany({ where: { enabled: true }, orderBy: { position: 'asc' } }),
+    prisma.supportedRegion.findMany({ where: { enabled: true }, orderBy: { position: 'asc' } }),
   ]);
   // H1: resolve the chosen logo to a URL the storefront can render directly. A deleted
   // logo leaves logoUrl null (the id is still returned so the storefront can fall back
@@ -155,7 +296,7 @@ export async function getPublicSettings() {
     reviewCount: reviewAgg._count._all,
     salesCount,
   };
-  return toPublicSettings({ store, currencies, shipping, logoUrl, stats });
+  return toPublicSettings({ store, currencies, shipping, logoUrl, stats, languages, regions });
 }
 
 /** Called by a scheduler on hosts that cannot keep a timer alive (Vercel Cron sends

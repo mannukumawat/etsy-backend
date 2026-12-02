@@ -83,6 +83,7 @@ const paidOrder = (over: Partial<OrderLike> = {}): OrderLike => ({
   paymentReference: 'pay_test123',
   currency: 'INR',
   customerId: 'cust_1',
+  currencyRate: 84,
   ...over,
 });
 

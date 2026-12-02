@@ -6,7 +6,8 @@ export function toAdminStoreSettings(s: {
   nameEn: string; taglineEn: string; taglineHi: string; logoId: string | null;
   contactEmail: string; contactPhone: string; contactAddress: string; contactHoursEn: string; contactHoursHi: string;
   socialInstagram: string; socialPinterest: string; socialFacebook: string; socialYoutube: string;
-  handlingMinDays: number; handlingMaxDays: number; maxQtyPerLine: number; lowStockThreshold: number; updatedAt: Date;
+  handlingMinDays: number; handlingMaxDays: number; maxQtyPerLine: number; lowStockThreshold: number;
+  refundTax: boolean; refundShipping: boolean; updatedAt: Date;
 }) {
   return {
     name: s.nameEn,
@@ -17,6 +18,8 @@ export function toAdminStoreSettings(s: {
     handlingDays: { min: s.handlingMinDays, max: s.handlingMaxDays },
     maxQtyPerLine: s.maxQtyPerLine,
     lowStockThreshold: s.lowStockThreshold,
+    refundTax: s.refundTax,
+    refundShipping: s.refundShipping,
     updatedAt: s.updatedAt.toISOString(),
   };
 }
@@ -40,7 +43,7 @@ export function toAdminTaxRule(r: { id: string; country: string; region: string;
 }
 
 export function toAdminCurrencyConfig(c: { code: string; name: string; enabled: boolean; rate: number; autoRate: boolean; fractionDigits: number; roundingIncrement: number }) {
-  return { code: c.code, name: c.name, enabled: c.enabled, rate: c.rate, autoRate: c.code !== 'USD' && c.autoRate, fractionDigits: c.fractionDigits, roundingIncrement: c.roundingIncrement };
+  return { code: c.code, name: c.name, enabled: c.enabled, rate: c.code === 'USD' ? 1 : c.rate, autoRate: c.code !== 'USD' && c.autoRate, fractionDigits: c.fractionDigits, roundingIncrement: c.roundingIncrement };
 }
 
 /** All four admin settings sections as one document — what GET /api/admin/settings and every PUT return. */
@@ -71,8 +74,12 @@ export function toPublicSettings(s: {
   logoUrl?: string | null;
   /** L-S8: live shop-profile stats, computed by getPublicSettings from reviews/orders. */
   stats?: { rating: number; reviewCount: number; salesCount: number } | null;
+  languages?: Array<{ code: string; name: string }>;
+  regions?: Array<{ code: string; name: string; languageCode: string; currency: string }>;
 }) {
   const { store, currencies, shipping } = s;
+  const languages = s.languages ?? [];
+  const regions = s.regions ?? [];
   const location = store.contactAddress.trim();
   return {
     store: {
@@ -97,7 +104,9 @@ export function toPublicSettings(s: {
       handlingDays: { min: store.handlingMinDays, max: store.handlingMaxDays },
       maxQtyPerLine: store.maxQtyPerLine,
     },
-    currencies: currencies.currencies.map((c) => ({ code: c.code, name: c.name, rate: c.rate, fractionDigits: c.fractionDigits, roundingIncrement: c.roundingIncrement })),
+    currencies: currencies.currencies.filter((c) => c.enabled).map((c) => ({ code: c.code, name: c.name, rate: c.rate, fractionDigits: c.fractionDigits, roundingIncrement: c.roundingIncrement })),
+    languages: languages.map((l) => ({ code: l.code, name: l.name })),
+    regions: regions.map((r) => ({ code: r.code, name: r.name, languageCode: r.languageCode, currency: r.currency })),
     shipping: {
       zones: shipping.zones.map(toAdminShippingZone),
       unsupportedMessage: { en: shipping.unsupportedMessageEn },

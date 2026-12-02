@@ -16,6 +16,7 @@ export type CancelWholeOrderInput = z.infer<typeof cancelWholeOrderSchema>;
 export const createReturnSchema = z.object({
   orderId: z.string().min(1),
   lineId: z.string().min(1),
+  exchangeRef: z.string().min(1).optional(),
   qty: z.number().int().min(1),
   reason: z.enum(['damaged', 'wrong_item', 'not_as_described', 'changed_mind', 'quality_issue', 'other']),
   note: z.string().max(1000).optional(),

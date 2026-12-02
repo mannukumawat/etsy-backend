@@ -5,7 +5,7 @@ import { L } from '../../shared/utils/localized.js';
 export function toInventoryRow(v: {
   id: string; sku: string; stock: number;
   imageIds: string;
-  product: { id: string; nameEn: string; nameHi: string; categoryId: string; status: string; images: Array<{ mediaId: string }> };
+  product: { id: string; nameEn: string; nameHi: string; categoryId: string | null; status: string; images: Array<{ mediaId: string }> };
   options: string;
 }, optionLabel: string | null, lastAdjustedAt: Date | null) {
   // L-I7: prefer the variant's own image, falling back to the product's first

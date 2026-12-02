@@ -391,6 +391,7 @@ export async function processReturnRefund(id: string, input: ProcessReturnRefund
     throw badRequest(`Cannot refund more than the remaining eligible amount (${maxRefund}).`);
   }
 
+  const snap = JSON.parse(order.rateSnapshotJson) as { rates: Record<string, number> };
   const orderLike: OrderLike = {
     id: order.id,
     number: order.number,
@@ -401,6 +402,7 @@ export async function processReturnRefund(id: string, input: ProcessReturnRefund
     paymentReference: order.paymentReference ?? '',
     currency: order.currency,
     customerId: order.customerId,
+    currencyRate: snap.rates[order.currency] ?? 1,
   };
 
   if (input.method === 'store_credit') {

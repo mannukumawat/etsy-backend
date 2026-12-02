@@ -52,7 +52,7 @@ export const PRODUCT_LIST_SELECT = {
   images: { orderBy: { position: 'asc' }, take: 2, select: { mediaId: true, altEn: true, altHi: true } },
   variants: {
     orderBy: { position: 'asc' },
-    select: { id: true, sku: true, options: true, price: true, salePrice: true, stock: true, imageIds: true },
+    select: { id: true, sku: true, options: true, price: true, salePrice: true, stock: true, imageIds: true, isVisible: true },
   },
 } satisfies Prisma.ProductSelect;
 
@@ -99,6 +99,7 @@ export function toAdminProduct(p: ProductRow) {
       salePrice: v.salePrice,
       stock: v.stock,
       imageIds: parseStringArray(v.imageIds),
+      isVisible: v.isVisible,
     })),
     weight: { value: p.weightValue, unit: p.weightUnit as 'g' | 'kg' },
     dimensions: { length: p.dimLength, width: p.dimWidth, height: p.dimHeight, unit: p.dimUnit as 'cm' | 'in' },
@@ -130,7 +131,8 @@ export function toStorefrontProduct(p: ProductRow, reviews: ReviewSummary = EMPT
     return { src: mediaUrl(mediaId), alt: Lopt(img?.altEn ?? p.nameEn, img?.altHi ?? '') };
   };
   const gallery = p.images.map((i) => ({ src: mediaUrl(i.mediaId), alt: Lopt(i.altEn, i.altHi) }));
-  const cheapest = p.variants.reduce<(typeof p.variants)[number] | null>(
+  const visibleVariants = p.variants.filter((v) => v.isVisible !== false);
+  const cheapest = visibleVariants.reduce<(typeof visibleVariants)[number] | null>(
     (best, v) => (best === null || effective(v) < effective(best) ? v : best),
     null,
   );
@@ -141,7 +143,7 @@ export function toStorefrontProduct(p: ProductRow, reviews: ReviewSummary = EMPT
     name: Lopt(p.nameEn, p.nameHi),
     shortDescription: Lopt(p.shortDescriptionEn, p.shortDescriptionHi),
     description: Lopt(p.descriptionEn, p.descriptionHi),
-    categoryId: p.category.slug,
+    categoryId: p.category?.slug ?? null,
     itemGroupId: p.itemGroupId ?? null,
     navLinkId: p.navLinkId ?? null,
     price: cheapest?.price ?? p.basePrice,
@@ -153,7 +155,7 @@ export function toStorefrontProduct(p: ProductRow, reviews: ReviewSummary = EMPT
       type: o.type as 'swatch' | 'button',
       values: o.values.map((v) => ({ id: v.id, label: Lopt(v.labelEn, v.labelHi), ...(v.swatch ? { swatch: v.swatch } : {}) })),
     })),
-    variants: p.variants.map((v) => ({
+    variants: visibleVariants.map((v) => ({
       id: v.id,
       sku: v.sku,
       options: variantOptions(v.options),
@@ -206,7 +208,8 @@ export function toStorefrontListProduct(p: ProductRow, reviews: ReviewSummary = 
  * detail endpoint (`GET /api/products/:slug`).
  */
 export function toStorefrontListRow(p: ProductListRow, reviews: ReviewSummary = EMPTY_REVIEW_SUMMARY) {
-  const cheapest = p.variants.reduce<(typeof p.variants)[number] | null>(
+  const visibleVariants = p.variants.filter((v) => v.isVisible !== false);
+  const cheapest = visibleVariants.reduce<(typeof visibleVariants)[number] | null>(
     (best, v) => (best === null || effective(v) < effective(best) ? v : best),
     null,
   );
@@ -220,14 +223,14 @@ export function toStorefrontListRow(p: ProductListRow, reviews: ReviewSummary = 
     name: Lopt(p.nameEn, p.nameHi),
     shortDescription: Lopt(p.shortDescriptionEn, p.shortDescriptionHi),
     description: { en: '' },
-    categoryId: p.category.slug,
+    categoryId: p.category?.slug ?? null,
     itemGroupId: p.itemGroupId ?? null,
     navLinkId: p.navLinkId ?? null,
     price: cheapest?.price ?? p.basePrice,
     ...(cheapest?.salePrice != null ? { salePrice: cheapest.salePrice } : {}),
     images: p.images.map((i: { mediaId: string; altEn: string; altHi: string }) => ({ src: mediaUrl(i.mediaId), alt: Lopt(i.altEn, i.altHi) })),
     options: [] as Array<{ id: string; name: ReturnType<typeof Lopt>; type: 'swatch' | 'button'; values: Array<{ id: string; label: ReturnType<typeof Lopt>; swatch?: string }> }>,
-    variants: p.variants.map((v: { id: string; sku: string; options: string; price: number; salePrice: number | null; stock: number; imageIds: string }) => ({
+    variants: visibleVariants.map((v) => ({
       id: v.id,
       sku: v.sku,
       options: variantOptions(v.options),

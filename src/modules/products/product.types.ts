@@ -18,6 +18,8 @@ export interface ProductListQuery {
   dir: 'asc' | 'desc';
   /** Item-group id (the admin deep-links with the id, not the slug). */
   itemGroup: string;
+  /** Nav-link id. */
+  navLink: string;
   /** 1-based page; the route clamps it to >= 1. */
   page: number;
   /** Page size; the route clamps it to 1..MAX_PAGE_SIZE. */

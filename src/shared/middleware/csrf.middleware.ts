@@ -60,12 +60,20 @@ function safeEqual(a: string, b: string): boolean {
 /** Applied globally, after attachOwner/attachCustomer. A no-op for GET/HEAD/OPTIONS and for requests
  *  with no recognized session (guest checkout, login, registration all have no ambient cookie-borne
  *  authority to protect). Fails closed for every other authenticated, state-changing request. */
-const AUTH_ENDPOINTS = new Set(['/api/admin/auth/login', '/api/customer/auth/login', '/api/customer/auth/register']);
+const AUTH_ENDPOINTS = new Set([
+  '/api/admin/auth/login',
+  '/api/customer/auth/login',
+  '/api/customer/auth/register',
+  '/api/customer/auth/register/request-otp',
+  '/api/customer/auth/password-reset/request',
+  '/api/customer/auth/password-reset/confirm',
+]);
 
 export function requireCsrf(req: Request, _res: Response, next: NextFunction) {
   if (!MUTATING_METHODS.has(req.method)) return next();
   if (AUTH_ENDPOINTS.has(req.path)) return next();
-  const authed = Boolean(req.owner || req.customer);
+  const isAdminRoute = req.path.startsWith('/api/admin/');
+  const authed = isAdminRoute ? Boolean(req.owner) : Boolean(req.customer);
   if (!authed) return next();
 
   // Requests authenticated explicitly via Authorization Bearer token header cannot be forged
@@ -74,7 +82,7 @@ export function requireCsrf(req: Request, _res: Response, next: NextFunction) {
     return next();
   }
 
-  const cookieName = req.path.startsWith('/api/admin/') ? CSRF_COOKIE : CUSTOMER_CSRF_COOKIE;
+  const cookieName = isAdminRoute ? CSRF_COOKIE : CUSTOMER_CSRF_COOKIE;
   const cookieToken = (req.cookies as Record<string, string> | undefined)?.[cookieName];
   const headerToken = req.get('x-csrf-token');
   if (!cookieToken || !headerToken || !safeEqual(cookieToken, headerToken)) {

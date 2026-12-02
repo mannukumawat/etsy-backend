@@ -88,8 +88,20 @@ const STOREFRONT_STATUS: Record<string, 'placed' | 'processing' | 'shipped' | 'd
   cancelled: 'cancelled',
 };
 
-/** Per order-line cancel/return counters (columns outside the Prisma model; see order-line-extras.service.ts). */
-export type LineExtras = Map<string, { cancelledQty: number; returnedQty: number }>;
+/** Per order-line cancel/return/exchange counters (columns outside the Prisma model; see order-line-extras.service.ts). */
+export type LineExtras = Map<string, {
+  cancelledQty: number;
+  returnedQty: number;
+  exchangedQty?: number;
+  returnRef?: string;
+  returnStatus?: string;
+  returnRefundAmount?: number | null;
+  exchangeRef?: string;
+  exchangeReplacementUnitPrice?: number;
+  exchangePriceDifference?: number;
+  exchangeStatus?: string;
+  exchangeReplacementVariantId?: string;
+}>;
 
 export function toStorefrontOrder(o: OrderRow, extras?: LineExtras) {
   const timeline = o.events
@@ -115,6 +127,17 @@ export function toStorefrontOrder(o: OrderRow, extras?: LineExtras) {
       lineTotal: l.lineTotal,
       cancelledQty: extras?.get(l.id)?.cancelledQty ?? 0,
       returnedQty: extras?.get(l.id)?.returnedQty ?? 0,
+      returnRef: extras?.get(l.id)?.returnRef ?? null,
+      returnStatus: extras?.get(l.id)?.returnStatus ?? null,
+      returnRefundAmount: extras?.get(l.id)?.returnRefundAmount ?? null,
+      exchangedQty: extras?.get(l.id)?.exchangedQty ?? 0,
+      exchangeRef: extras?.get(l.id)?.exchangeRef ?? null,
+      exchangeReplacementUnitPrice: extras?.get(l.id)?.exchangeReplacementUnitPrice != null
+        ? l.unitPrice + extras.get(l.id)!.exchangeReplacementUnitPrice!
+        : null,
+      exchangePriceDifference: extras?.get(l.id)?.exchangePriceDifference ?? null,
+      exchangeStatus: extras?.get(l.id)?.exchangeStatus ?? null,
+      exchangeReplacementVariantId: extras?.get(l.id)?.exchangeReplacementVariantId ?? null,
     })),
     currency: o.currency,
     rateSnapshot: toStorefrontRateSnapshot(o.rateSnapshotJson),
@@ -126,6 +149,7 @@ export function toStorefrontOrder(o: OrderRow, extras?: LineExtras) {
     // Stored as a percentage (12 = 12%); the storefront formats a fraction (0.12).
     taxRate: o.taxRate / 100,
     total: o.total,
+    refundedTotal: o.refundedTotal,
     shippingMethod: { id: o.shippingMethodId as 'standard' | 'express', minDays: o.shippingMinDays, maxDays: o.shippingMaxDays },
     address: JSON.parse(o.shippingAddressJson),
     paymentMethod: o.paymentMethod as 'card' | 'upi' | 'wallet',

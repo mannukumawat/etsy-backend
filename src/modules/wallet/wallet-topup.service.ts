@@ -57,17 +57,10 @@ export async function initiateTopup(customerId: string, input: CreateTopupInput)
 
   const { amountMinor, currency } = input;
 
-  // Validate currency is available and get the rate for later USD conversion
+  // Validate currency is available
   await getRateForCurrency(currency);
-
-  // Convert to USD cents to check against min/max limits
-  const rate = await getRateForCurrency(currency);
-  const usdCents = Math.round(amountMinor / rate);
-  if (usdCents < env.WALLET_TOPUP_MIN_CENTS) {
-    throw badRequest(`Minimum top-up is $${(env.WALLET_TOPUP_MIN_CENTS / 100).toFixed(0)} USD equivalent.`, [{ path: 'amountMinor', message: 'Below minimum.' }]);
-  }
-  if (usdCents > env.WALLET_TOPUP_MAX_CENTS) {
-    throw badRequest(`Maximum top-up is $${(env.WALLET_TOPUP_MAX_CENTS / 100).toFixed(0)} USD equivalent.`, [{ path: 'amountMinor', message: 'Above maximum.' }]);
+  if (amountMinor <= 0) {
+    throw badRequest('Top-up amount must be positive.', [{ path: 'amountMinor', message: 'Must be positive.' }]);
   }
 
   // Create the Razorpay order in the customer's chosen currency

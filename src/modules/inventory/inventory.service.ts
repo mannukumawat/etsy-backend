@@ -50,6 +50,8 @@ export interface InventoryListQuery {
   stock: string;
   category: string;
   status: string;
+  itemGroup: string;
+  navLink: string;
   /** 'product' | 'sku' | 'stock'. */
   sort: string;
   dir: 'asc' | 'desc';
@@ -71,6 +73,8 @@ export async function listInventory(query: InventoryListQuery) {
   const productWhere: Record<string, unknown> = {};
   if (query.category) productWhere.categoryId = query.category;
   if (query.status) productWhere.status = query.status;
+  if (query.itemGroup) productWhere.itemGroupId = query.itemGroup;
+  if (query.navLink) productWhere.navLinkId = query.navLink;
   const where = {
     ...stockWhere,
     ...(Object.keys(productWhere).length ? { product: productWhere } : {}),

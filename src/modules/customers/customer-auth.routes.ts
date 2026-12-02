@@ -8,22 +8,21 @@ import { CUSTOMER_CSRF_COOKIE, issueCsrfCookie } from '../../shared/middleware/c
 import {
   customerLoginAccountLimiter,
   customerLoginIpLimiter,
-  passwordResetAccountLimiter,
+  customerOtpRequestIpLimiter,
   passwordResetConfirmLimiter,
-  passwordResetIpLimiter,
   registerLimiter,
 } from '../../shared/middleware/rate-limit.middleware.js';
 import {
   clearCustomerSession,
-  confirmPasswordReset,
+  confirmPasswordResetWithOtp,
   hasPendingPasswordReset,
   issueCustomerSession,
-  registerCustomer,
-  requestPasswordReset,
+  registerCustomerWithOtp,
+  requestCustomerOtp,
   verifyCustomerCredentials,
 } from './customer-auth.service.js';
 import { toCustomerPublic } from './customer.mapper.js';
-import { customerLoginSchema, customerRegisterSchema, passwordResetConfirmSchema, passwordResetRequestSchema } from './customer.schema.js';
+import { customerLoginSchema, customerRegisterSchema, passwordResetConfirmSchema, passwordResetRequestSchema, registrationOtpRequestSchema } from './customer.schema.js';
 
 // Customer-facing auth (public). Independent of owner auth (modules/admin-auth) — a separate cookie, a
 // separate account table, no interaction between the two.
@@ -31,11 +30,21 @@ import { customerLoginSchema, customerRegisterSchema, passwordResetConfirmSchema
 export const customerAuthRouter = Router();
 
 customerAuthRouter.post(
+  '/register/request-otp',
+  customerOtpRequestIpLimiter,
+  route(async (req, res) => {
+    const { email } = registrationOtpRequestSchema.parse(req.body);
+    const result = await requestCustomerOtp(email, 'register');
+    res.json({ ok: true, ...result });
+  }),
+);
+
+customerAuthRouter.post(
   '/register',
   registerLimiter,
   route(async (req, res) => {
     const input = customerRegisterSchema.parse(req.body);
-    const customer = await registerCustomer(input);
+    const customer = await registerCustomerWithOtp(input);
     const csrfToken = issueCustomerSession(res, customer);
     res.status(201).json({ customer: toCustomerPublic(customer), csrfToken });
   }),
@@ -75,12 +84,11 @@ customerAuthRouter.get('/me', requireCustomer, async (req, res, next) => {
 // to discover which emails have accounts.
 customerAuthRouter.post(
   '/password-reset/request',
-  passwordResetIpLimiter,
-  passwordResetAccountLimiter,
+  customerOtpRequestIpLimiter,
   route(async (req, res) => {
     const { email } = passwordResetRequestSchema.parse(req.body);
-    await requestPasswordReset(email);
-    res.json({ ok: true });
+    const result = await requestCustomerOtp(email, 'password_reset');
+    res.json({ ok: true, ...result });
   }),
 );
 
@@ -88,8 +96,8 @@ customerAuthRouter.post(
   '/password-reset/confirm',
   passwordResetConfirmLimiter,
   route(async (req, res) => {
-    const { token, password } = passwordResetConfirmSchema.parse(req.body);
-    await confirmPasswordReset(token, password, req.cookies?.ys_customer_session);
+    const { email, otp, password } = passwordResetConfirmSchema.parse(req.body);
+    await confirmPasswordResetWithOtp(email, otp, password, req.cookies?.ys_customer_session);
     res.json({ ok: true });
   }),
 );

@@ -81,15 +81,31 @@ export function toAdminReturnDetail(
   row: ReturnRequestRow,
   events: ReturnEventRow[],
   refund: RefundRow | null,
-  order: { number: string; customerEmail: string; customerName: string; currency: string } | null,
+  order: { number: string; customerEmail: string; customerName: string; currency: string; shippingAddressJson?: string; paymentMethod?: string } | null,
   line: ReturnLineSummary | undefined,
 ) {
+  let customerAddress: string | null = null;
+  if (order?.shippingAddressJson) {
+    try {
+      const addr = JSON.parse(order.shippingAddressJson) as {
+        fullName?: string; line1?: string; line2?: string;
+        city?: string; region?: string; postalCode?: string; country?: string; phone?: string;
+      };
+      customerAddress = [
+        addr.fullName, addr.line1, addr.line2,
+        addr.city, addr.region, addr.postalCode, addr.country,
+      ].filter(Boolean).join(', ');
+    } catch { /* ignore */ }
+  }
   return {
     ...toAdminReturn(row, events, refund),
     orderNumber: order?.number,
     customerEmail: order?.customerEmail,
     customerName: order?.customerName,
     currency: order?.currency,
+    orderPaymentMethod: order?.paymentMethod ?? null,
+    customerRefundPreference: row.refund_account_id,
+    customerAddress,
     itemName: line?.name_en,
     variantLabel: line?.variant_label_en,
     unitPrice: line?.unit_price,

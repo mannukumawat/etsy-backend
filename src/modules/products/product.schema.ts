@@ -16,7 +16,7 @@ export const productInputSchema = z
     name: localized(120, true),
     shortDescription: localized(300),
     description: localized(5000),
-    categoryId: z.string().min(1, 'Choose a category.'),
+    categoryId: z.string().min(1, 'Choose a category.').optional().nullable(),
     itemGroupId: z.string().nullable().optional(),
     navLinkId: z.string().nullable().optional(),
     /** M-P1: optional collection assignment (a collections router exists, but products
@@ -67,6 +67,7 @@ export const productInputSchema = z
           salePrice: optionalMoney,
           stock: z.number().int('Whole numbers only.').min(0, 'Stock cannot be negative.').max(MAX_STOCK_PER_VARIANT),
           imageIds: z.array(z.string()).default([]),
+          isVisible: z.boolean().default(true),
         }),
       )
       .min(1, 'At least one variant is required.')

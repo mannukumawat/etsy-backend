@@ -21,6 +21,7 @@ export const customerRegisterSchema = z.object({
   email: customerEmailField,
   phone: customerPhoneField.optional(),
   password: customerPasswordField,
+  otp: z.string().trim().regex(/^\d{6}$/, 'Enter the 6-digit code.'),
 });
 export type CustomerRegisterInput = z.infer<typeof customerRegisterSchema>;
 
@@ -64,8 +65,11 @@ export type CustomerAddressInput = z.infer<typeof customerAddressSchema>;
 
 export const passwordResetRequestSchema = z.object({ email: customerEmailField });
 export const passwordResetConfirmSchema = z.object({
-  token: z.string().min(1, 'Reset link is invalid.'),
+  email: customerEmailField,
+  otp: z.string().trim().regex(/^\d{6}$/, 'Enter the 6-digit code.'),
   password: customerPasswordField,
 });
+
+export const registrationOtpRequestSchema = z.object({ email: customerEmailField });
 
 export const wishlistToggleSchema = z.object({ productId: z.string().min(1), variantId: z.string().min(1).optional() });

@@ -1,6 +1,7 @@
 import type { Prisma } from '@prisma/client';
 import { prisma } from '../../shared/database/prisma.js';
 import { badRequest, conflict, notFound } from '../../shared/errors/http-error.js';
+import { logger } from '../../shared/observability/logger.js';
 import { issueOrderRefund, type OrderLike, type RefundMethod } from '../orders/refund.service.js';
 import type { CancelLineInput } from './return.schema.js';
 
@@ -40,6 +41,22 @@ async function loadAccountOrder(customerId: string, orderId: string) {
     throw conflict('Items can only be cancelled before the order ships. For shipped/delivered items, request a return instead.');
   }
   return order;
+}
+
+export function toOrderLike(order: Awaited<ReturnType<typeof loadAccountOrder>>): OrderLike {
+  const snap = JSON.parse(order.rateSnapshotJson) as { rates: Record<string, number> };
+  return {
+    id: order.id,
+    number: order.number,
+    total: order.total,
+    refundedTotal: order.refundedTotal,
+    paymentStatus: order.paymentStatus,
+    paymentMethod: order.paymentMethod,
+    paymentReference: order.paymentReference ?? '',
+    currency: order.currency,
+    customerId: order.customerId,
+    currencyRate: snap.rates[order.currency] ?? 1,
+  };
 }
 
 /** Restores `qty` units of a line to stock inside the caller's transaction. Returns true when the variant no longer exists (units could not be restocked). */
@@ -99,7 +116,7 @@ export interface CancellationRefundOutcome {
  * id + amount, or the reason no refund could be issued — as an order event, so a
  * cancellation is never left saying only "a refund is due".
  */
-async function refundCancelledLines(
+export async function refundCancelledLines(
   order: OrderLike,
   amount: number,
   reason: string,
@@ -121,11 +138,12 @@ async function refundCancelledLines(
     return { refund: { refundId: view.id, amount: view.amount, method, status: view.status }, error: null };
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
+    logger.warn('Cancellation refund failed — manual intervention required', { orderId: order.id, orderNumber: order.number, amount, currency: order.currency, error: message });
     return { refund: null, error: `Refund of ${amount} ${order.currency} failed (${message}). The owner must refund it manually.` };
   }
 }
 
-async function recordRefundOutcome(orderId: string, outcome: CancellationRefundOutcome, label: string): Promise<void> {
+export async function recordRefundOutcome(orderId: string, outcome: CancellationRefundOutcome, label: string): Promise<void> {
   if (outcome.refund) {
     await prisma.orderEvent.create({
       data: {
@@ -199,13 +217,10 @@ export async function cancelOrderLine(customerId: string, orderId: string, lineI
     }
   });
 
-  // C4: refund the cancelled units of a paid order (gateway / wallet credit via the
-  // shared refund service). The event states the refund id and amount.
-  const refundAmount = line.unit_price * input.qty;
-  const outcome = await refundCancelledLines(order, refundAmount, `Cancellation of ${input.qty} × ${line.name_en} in order ${order.number}`, order.customerEmail);
-  await recordRefundOutcome(orderId, outcome, `cancelled item ${line.name_en} × ${input.qty}`);
+  // Refund is NOT issued automatically — the admin processes it manually from the
+  // order detail page, where they can choose the method and whether to include tax/shipping.
 
-  return { cancelledQty, allCancelled, orderCancelled, refund: outcome.refund, refundError: outcome.error };
+  return { cancelledQty, allCancelled, orderCancelled };
 }
 
 /**
@@ -219,7 +234,6 @@ export async function cancelEntireOrder(customerId: string, orderId: string, rea
   const remaining = lines.filter((l) => (l.quantity - (l.cancelled_qty ?? 0)) > 0);
   if (!remaining.length) throw conflict('This order has no items left to cancel.');
 
-  const refundAmount = remaining.reduce((sum, l) => sum + l.unit_price * (l.quantity - (l.cancelled_qty ?? 0)), 0);
   const unitsCancelled = remaining.reduce((sum, l) => sum + (l.quantity - (l.cancelled_qty ?? 0)), 0);
 
   await prisma.$transaction(async (tx) => {
@@ -241,8 +255,7 @@ export async function cancelEntireOrder(customerId: string, orderId: string, rea
     });
   });
 
-  const outcome = await refundCancelledLines(order, refundAmount, `Cancellation of order ${order.number}`, order.customerEmail);
-  await recordRefundOutcome(orderId, outcome, `cancelled order ${order.number}`);
+  // Refund is NOT issued automatically — the admin processes it manually.
 
-  return { orderCancelled: true, linesCancelled: remaining.length, unitsCancelled, refund: outcome.refund, refundError: outcome.error };
+  return { orderCancelled: true, linesCancelled: remaining.length, unitsCancelled };
 }

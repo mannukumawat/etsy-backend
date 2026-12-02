@@ -1,9 +1,11 @@
 import type { NextFunction, Request, Response } from 'express';
-import { CONTENT_LANGS, type ContentLang } from './translation.schema.js';
+import type { ContentLang } from './translation.schema.js';
 import { translateBody } from './translation.service.js';
 import { errorMessage, logger } from '../../shared/observability/logger.js';
 
-const isContentLang = (v: unknown): v is ContentLang => typeof v === 'string' && (CONTENT_LANGS as readonly string[]).includes(v);
+// Accept any non-empty, non-English lang code — dynamic languages added via Localization settings
+const isContentLang = (v: unknown): v is ContentLang =>
+  typeof v === 'string' && v.length > 0 && v.length <= 20 && !v.startsWith('en');
 
 export function stripHindiResponses(_req: Request, _res: Response, next: NextFunction) {
   next();

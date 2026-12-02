@@ -1,6 +1,14 @@
 import 'dotenv/config';
 import { z } from 'zod';
 
+const envBoolean = z.preprocess((value) => {
+  if (typeof value !== 'string') return value;
+  const normalized = value.trim().toLowerCase();
+  if (normalized === 'true' || normalized === '1') return true;
+  if (normalized === 'false' || normalized === '0' || normalized === '') return false;
+  return value;
+}, z.boolean());
+
 // Fail fast and loudly: a half-configured API is worse than one that refuses to start.
 const schema = z.object({
   DATABASE_URL: z.string().min(1, 'DATABASE_URL is required (see .env.example).'),
@@ -51,7 +59,7 @@ const schema = z.object({
   // console and, outside production, also returned in the API response so the flow stays testable.
   SMTP_HOST: z.string().optional(),
   SMTP_PORT: z.coerce.number().int().positive().default(587),
-  SMTP_SECURE: z.coerce.boolean().default(false),
+  SMTP_SECURE: envBoolean.default(false),
   SMTP_USER: z.string().optional(),
   SMTP_PASSWORD: z.string().optional(),
   SMTP_FROM: z.string().default('"Your Store" <no-reply@yourstore.example>'),
@@ -90,8 +98,6 @@ const schema = z.object({
   // Top-up is disabled in production by default until the merchant confirms provider support.
   // Set WALLET_TOPUP_ENABLED=true to enable. Amounts in USD cents.
   WALLET_TOPUP_ENABLED: z.string().default('false'),
-  WALLET_TOPUP_MIN_CENTS: z.coerce.number().int().positive().default(500),    // $5.00
-  WALLET_TOPUP_MAX_CENTS: z.coerce.number().int().positive().default(100000), // $1000.00
 }).superRefine((data, ctx) => {
   // H10: in production the owner password must be explicitly set — the dev default must never
   // become a production back door. (The default still applies in dev/test so local setups keep

@@ -96,10 +96,11 @@ export function assertReturnableQty(input: {
   quantity: number;
   cancelledQty: number;
   returnedQty: number;
+  exchangedQty: number;
   pendingQty: number;
   qty: number;
 }): void {
-  const eligibleQty = input.quantity - input.cancelledQty - input.returnedQty;
+  const eligibleQty = Math.max(0, input.quantity - input.cancelledQty - input.returnedQty - (input.exchangedQty ?? 0));
   if (input.qty > eligibleQty) {
     throw badRequest(`Cannot return ${input.qty} — only ${eligibleQty} eligible units remain.`);
   }
@@ -134,6 +135,25 @@ export async function requestReturn(customerId: string, input: CreateReturnInput
   const line = await prisma.orderLine.findUnique({ where: { id: input.lineId } });
   if (!line || line.orderId !== input.orderId) throw notFound('Order line not found.');
 
+  const replacementExchange = input.exchangeRef
+    ? await prisma.exchangeRequest.findFirst({
+        where: {
+          reference: input.exchangeRef,
+          orderId: input.orderId,
+          orderLineId: input.lineId,
+          status: { in: ['delivered', 'closed'] },
+        },
+      })
+    : null;
+  if (input.exchangeRef && !replacementExchange) {
+    throw conflict('This replacement has not been delivered or is not eligible for return.');
+  }
+  const isReplacementReturn = replacementExchange != null;
+  const returnVariantId = replacementExchange?.replacementVariantId ?? line.variantId;
+  const returnQuantity = replacementExchange
+    ? (replacementExchange.approvedQty ?? replacementExchange.requestedQty)
+    : line.quantity;
+
   // Return window: line override, else the product's returnDays, else the 7-day default —
   // measured from the line's deliveredAt, falling back to the order's delivered event.
   const product = await prisma.product.findUnique({
@@ -143,9 +163,11 @@ export async function requestReturn(customerId: string, input: CreateReturnInput
   if (product && !product.returnsAllowed) {
     throw conflict('This product is not eligible for returns.');
   }
-  const deliveredEventAt = line.deliveredAt ? null : await findDeliveredEventAt(input.orderId);
+  const deliveredEventAt = isReplacementReturn
+    ? replacementExchange!.deliveredAt
+    : (line.deliveredAt ? null : await findDeliveredEventAt(input.orderId));
   const window = resolveDeliveryWindow({
-    deliveredAt: line.deliveredAt,
+    deliveredAt: isReplacementReturn ? replacementExchange!.deliveredAt : line.deliveredAt,
     deliveredEventAt,
     lineWindowDays: line.returnWindowDays,
     productReturnDays: product?.returnDays ?? null,
@@ -154,33 +176,47 @@ export async function requestReturn(customerId: string, input: CreateReturnInput
 
   // Quantity check (early, customer-facing); re-validated inside the transaction below.
   const activeReturns = await prisma.returnRequest.findMany({
-    where: { orderLineId: input.lineId, status: { notIn: ['rejected', 'withdrawn', 'closed'] } },
+    where: { orderLineId: input.lineId, variantId: returnVariantId, status: { notIn: ['rejected', 'withdrawn', 'closed'] } },
     select: { requestedQty: true },
   });
   const pendingQty = activeReturns.reduce((s: number, r: { requestedQty: number }) => s + r.requestedQty, 0);
-  assertReturnableQty({
-    quantity: line.quantity,
-    cancelledQty: line.cancelledQty,
-    returnedQty: line.returnedQty,
-    pendingQty,
-    qty: input.qty,
-  });
+  if (isReplacementReturn) {
+    assertReturnableQty({ quantity: returnQuantity, cancelledQty: 0, returnedQty: 0, exchangedQty: 0, pendingQty, qty: input.qty });
+  } else {
+    assertReturnableQty({
+      quantity: line.quantity,
+      cancelledQty: line.cancelledQty,
+      returnedQty: line.returnedQty,
+      exchangedQty: line.exchangedQty,
+      pendingQty,
+      qty: input.qty,
+    });
+  }
 
   // Refund the requested units' share of what was actually paid, including tax/shipping and any
   // order-level discount. For a single-line full return this is exactly order.total.
-  const refundableAmount = calculateRefundableAmount({
-    orderTotal: order.total,
-    orderSubtotal: order.subtotal,
-    lineTotal: line.lineTotal,
-    lineQuantity: line.quantity,
-    requestedQuantity: input.qty,
-  });
+  const replacementUnitPrice = replacementExchange
+    ? line.unitPrice + Math.round(replacementExchange.priceDifference / returnQuantity)
+    : null;
+  const refundableAmount = replacementUnitPrice != null
+    ? replacementUnitPrice * input.qty
+    : calculateRefundableAmount({
+        orderTotal: order.total,
+        orderSubtotal: order.subtotal,
+        lineTotal: line.lineTotal,
+        lineQuantity: line.quantity,
+        requestedQuantity: input.qty,
+      });
 
-  // Validate refund account ownership if provided (C9: refund_account_id is a real
-  // column on the Prisma ReturnRequest model, written through the model below).
-  if (input.refundAccountId) {
+  // Wallet-paid orders: refund must go back to wallet — override any other preference.
+  const effectiveRefundAccountId = order.paymentMethod === 'wallet' ? 'wallet' : (input.refundAccountId ?? null);
+
+  // Validate refund account ownership if provided. 'wallet' and 'original' are
+  // customer preference keywords — not bank account IDs — so skip the DB lookup.
+  const REFUND_PREFERENCE_KEYWORDS = ['wallet', 'original'];
+  if (effectiveRefundAccountId && !REFUND_PREFERENCE_KEYWORDS.includes(effectiveRefundAccountId)) {
     const acct = await prisma.customerBankAccount.findFirst({
-      where: { id: input.refundAccountId, customerId, isActive: true },
+      where: { id: effectiveRefundAccountId, customerId, isActive: true },
       select: { id: true },
     });
     if (!acct) {
@@ -199,16 +235,22 @@ export async function requestReturn(customerId: string, input: CreateReturnInput
     const freshLine = await tx.orderLine.findUnique({ where: { id: input.lineId } });
     if (!freshLine) throw notFound('Order line not found.');
     const freshPending = await tx.returnRequest.findMany({
-      where: { orderLineId: input.lineId, status: { notIn: ['rejected', 'withdrawn', 'closed'] } },
+      where: { orderLineId: input.lineId, variantId: returnVariantId, status: { notIn: ['rejected', 'withdrawn', 'closed'] } },
       select: { requestedQty: true },
     });
-    assertReturnableQty({
-      quantity: freshLine.quantity,
-      cancelledQty: freshLine.cancelledQty,
-      returnedQty: freshLine.returnedQty,
-      pendingQty: freshPending.reduce((s: number, r: { requestedQty: number }) => s + r.requestedQty, 0),
-      qty: input.qty,
-    });
+    const freshPendingQty = freshPending.reduce((s: number, r: { requestedQty: number }) => s + r.requestedQty, 0);
+    if (isReplacementReturn) {
+      assertReturnableQty({ quantity: returnQuantity, cancelledQty: 0, returnedQty: 0, exchangedQty: 0, pendingQty: freshPendingQty, qty: input.qty });
+    } else {
+      assertReturnableQty({
+        quantity: freshLine.quantity,
+        cancelledQty: freshLine.cancelledQty,
+        returnedQty: freshLine.returnedQty,
+        exchangedQty: freshLine.exchangedQty,
+        pendingQty: freshPendingQty,
+        qty: input.qty,
+      });
+    }
 
     await tx.returnRequest.create({
       data: {
@@ -216,7 +258,7 @@ export async function requestReturn(customerId: string, input: CreateReturnInput
         reference,
         orderId: input.orderId,
         orderLineId: input.lineId,
-        variantId: line.variantId,
+        variantId: returnVariantId,
         requestedQty: input.qty,
         reason: input.reason,
         customerNote: input.note ?? null,
@@ -225,7 +267,7 @@ export async function requestReturn(customerId: string, input: CreateReturnInput
         shippingMethod: input.shippingMethod ?? null,
         refundableAmount,
         returnWindowDays: window.windowDays,
-        refundAccountId: input.refundAccountId ?? null,
+        refundAccountId: effectiveRefundAccountId,
       },
     });
 

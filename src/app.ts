@@ -49,6 +49,7 @@ import { customerReviewsRouter } from './modules/reviews/customer-review.routes.
 import { adminReviewsRouter } from './modules/reviews/admin-review.routes.js';
 import { adminReturnsRouter } from './modules/returns/admin-return.routes.js';
 import { adminContactsRouter } from './modules/contacts/admin-contact.routes.js';
+import { adminEmailTemplateRouter } from './modules/email-templates/admin-email-template.routes.js';
 import { adminHelpRouter } from './modules/help/admin-help.routes.js';
 import { publicHelpRouter } from './modules/help/help.routes.js';
 import { importExportRouter } from './modules/import-export/import-export.routes.js';
@@ -210,6 +211,7 @@ export function createApp() {
   app.use('/api/admin/wallet', adminWalletRouter);
   app.use('/api/admin/exchanges', adminExchangesRouter);
   app.use('/api/admin/contacts', adminContactsRouter);
+  app.use('/api/admin/email-templates', adminEmailTemplateRouter);
   app.use('/api/admin/help', adminHelpRouter);
   app.use('/api/help', publicHelpRouter);
   app.use('/api/admin/translations', translationsRouter);

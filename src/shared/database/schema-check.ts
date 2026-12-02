@@ -18,6 +18,7 @@ export const REQUIRED_TABLES = [
   'exchange_events',
   'customer_bank_accounts',
   'contact_messages',
+  'email_templates',
   'stock_holds',
   'revoked_sessions',
   'razorpay_orders',

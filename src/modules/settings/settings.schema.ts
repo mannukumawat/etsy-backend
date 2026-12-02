@@ -37,6 +37,8 @@ export const storeSettingsSchema = z.object({
     .refine((v) => v.max >= v.min, { message: 'Max handling days must be at least the minimum.', path: ['max'] }),
   maxQtyPerLine: z.number().int().min(1).max(99),
   lowStockThreshold: z.number().int().min(0).max(1000),
+  refundTax: z.boolean().optional(),
+  refundShipping: z.boolean().optional(),
 });
 export type StoreSettingsInput = z.infer<typeof storeSettingsSchema>;
 

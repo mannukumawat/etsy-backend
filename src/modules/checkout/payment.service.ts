@@ -13,12 +13,23 @@ if (env.PAYMENT_GATEWAY === 'razorpay' && env.RAZORPAY_KEY_ID && env.RAZORPAY_KE
 /** Creates a Razorpay order for the given amount (in smallest currency unit, e.g. paise for INR). */
 export async function createRazorpayOrder(amountInSmallestUnit: number, currency: string, receiptId: string) {
   if (!razorpay) throw badRequest('Payment gateway not configured.');
-  const order = await razorpay.orders.create({
-    amount: Math.round(amountInSmallestUnit),
-    currency,
-    receipt: receiptId.slice(0, 40),
-  });
-  return order;
+  try {
+    const order = await razorpay.orders.create({
+      amount: Math.round(amountInSmallestUnit),
+      currency,
+      receipt: receiptId.slice(0, 40),
+    });
+    return order;
+  } catch (e) {
+    if (e instanceof Error) throw e;
+    // Razorpay SDK throws plain objects — normalize to Error so callers can log properly
+    const obj = e as Record<string, unknown>;
+    const inner = (obj?.error ?? {}) as Record<string, unknown>;
+    const msg = (typeof inner.description === 'string' ? inner.description : null)
+      ?? (typeof obj.message === 'string' ? obj.message : null)
+      ?? 'Razorpay order creation failed';
+    throw new Error(msg);
+  }
 }
 
 /** True when a Razorpay client exists (gateway + keys configured). */

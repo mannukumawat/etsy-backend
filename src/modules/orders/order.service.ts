@@ -11,6 +11,7 @@ import {
   insertRefundRow,
   issueOrderRefund,
   listRefundsForOrders,
+  type OrderLike,
   refundableOf,
   runGatewayRefund,
   type RefundDeps,
@@ -61,8 +62,14 @@ function buildOrderListWhere(query: OrderListQuery): { sql: string; params: unkn
   const conds: string[] = [];
   const params: unknown[] = [];
   if (query.status) {
-    conds.push('fulfilmentStatus = ?');
-    params.push(query.status);
+    const statuses = query.status.split(',').map((s) => s.trim()).filter(Boolean);
+    if (statuses.length === 1) {
+      conds.push('fulfilmentStatus = ?');
+      params.push(statuses[0]);
+    } else if (statuses.length > 1) {
+      conds.push(`fulfilmentStatus IN (${statuses.map(() => '?').join(',')})`);
+      params.push(...statuses);
+    }
   }
   if (query.payment) {
     conds.push('paymentStatus = ?');
@@ -341,7 +348,10 @@ export async function cancelOrder(id: string, input: CancelOrderInput, actorEmai
           recordedBy: actorEmail,
           note: null,
         });
-        await creditWallet(order.customerId!, freshRefundable, 'refund', walletRef, { orderId: order.id, tx });
+        const snap = JSON.parse(order.rateSnapshotJson) as { rates: Record<string, number> };
+        const rate = snap.rates[order.currency] ?? 1;
+        const walletAmountUsdCents = Math.round(freshRefundable / rate);
+        await creditWallet(order.customerId!, walletAmountUsdCents, 'refund', walletRef, { orderId: order.id, tx });
         refundedTotal = fresh.refundedTotal + freshRefundable;
         paymentStatus = 'refunded';
         events.push({ type: 'refund', message: `Refunded ${freshRefundable} ${order.currency} to the customer wallet (cancellation).`, actor: 'admin' });
@@ -390,7 +400,20 @@ export async function restockCancelledOrder(id: string, actorEmail: string) {
 /** Direct order refund — delegates to the shared refund service (real Razorpay/manual/wallet). */
 export async function refundOrder(id: string, input: RefundOrderInput, actorEmail: string, deps?: RefundDeps) {
   const order = await loadOrderOr404(id);
-  await issueOrderRefund(order, { amount: input.amount, reason: input.reason, method: input.method, reference: input.reference, note: input.note }, actorEmail, deps);
+  const snap = JSON.parse(order.rateSnapshotJson) as { rates: Record<string, number> };
+  const orderLike: OrderLike = {
+    id: order.id,
+    number: order.number,
+    total: order.total,
+    refundedTotal: order.refundedTotal,
+    paymentStatus: order.paymentStatus,
+    paymentMethod: order.paymentMethod,
+    paymentReference: order.paymentReference,
+    currency: order.currency,
+    customerId: order.customerId,
+    currencyRate: snap.rates[order.currency] ?? 1,
+  };
+  await issueOrderRefund(orderLike, { amount: input.amount, reason: input.reason, method: input.method, reference: input.reference, note: input.note }, actorEmail, deps);
   const fresh = await getOrderById(id);
   return fresh.row;
 }

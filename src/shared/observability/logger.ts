@@ -63,5 +63,16 @@ export const logger = {
 
 /** Reduce an unknown thrown value to a one-line message — never log a whole error object (stacks can contain paths and payloads). */
 export function errorMessage(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
+  if (err instanceof Error) return err.message;
+  if (typeof err === 'object' && err !== null) {
+    const obj = err as Record<string, unknown>;
+    if (typeof obj.error === 'object' && obj.error !== null) {
+      const inner = obj.error as Record<string, unknown>;
+      if (typeof inner.description === 'string') return inner.description;
+    }
+    if (typeof obj.message === 'string') return obj.message;
+    if (typeof obj.description === 'string') return obj.description;
+    try { return JSON.stringify(err); } catch { /* fall through */ }
+  }
+  return String(err);
 }

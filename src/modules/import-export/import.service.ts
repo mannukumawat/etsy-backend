@@ -37,6 +37,21 @@ interface ParsedRow {
   stock: number | null;
   sizeLabel: string;
   sizePriceInr: number | null;
+  // Extra fields (all optional — ignored when blank)
+  itemGroup: string;
+  navLink: string;
+  tags: string;
+  status: string;
+  seoTitle: string;
+  seoDescription: string;
+  materials: string;
+  care: string;
+  isFeatured: boolean;
+  isBestseller: boolean;
+  isNew: boolean;
+  returnsAllowed: boolean | null;
+  exchangeAllowed: boolean | null;
+  returnDays: number | null;
 }
 
 const DEFAULT_STOCK = 10;
@@ -101,10 +116,6 @@ export async function importProductsFromWorkbook(fileBuffer: Buffer): Promise<Im
       poisonedKeys.add(productGroupKey(name));
     };
     const category = cellString(row, 'category');
-    if (!category) {
-      poison('category', 'Category is required.');
-      continue;
-    }
     const mrpParsed = parseNumberCell(row['mrp_inr']);
     if ('error' in mrpParsed) {
       poison('mrp_inr', `MRP ${mrpParsed.error}`);
@@ -137,6 +148,14 @@ export async function importProductsFromWorkbook(fileBuffer: Buffer): Promise<Im
       poison('size_price_inr', 'Size price cannot be negative.');
       continue;
     }
+    const returnDaysRaw = parseNumberCell(row['return_days']);
+    const returnDays = 'error' in returnDaysRaw ? null : returnDaysRaw.value !== null ? Math.round(returnDaysRaw.value) : null;
+    const yesNo = (key: string): boolean | null => {
+      const v = cellString(row, key).toLowerCase();
+      if (v === 'yes' || v === 'true' || v === '1') return true;
+      if (v === 'no' || v === 'false' || v === '0') return false;
+      return null;
+    };
     parsed.push({
       excelRow,
       name,
@@ -147,6 +166,20 @@ export async function importProductsFromWorkbook(fileBuffer: Buffer): Promise<Im
       stock: stockParsed.value,
       sizeLabel: cellString(row, 'size_label'),
       sizePriceInr: sizePriceParsed.value,
+      itemGroup: cellString(row, 'item_group'),
+      navLink: cellString(row, 'nav_link'),
+      tags: cellString(row, 'tags'),
+      status: cellString(row, 'status'),
+      seoTitle: cellString(row, 'seo_title'),
+      seoDescription: cellString(row, 'seo_description'),
+      materials: cellString(row, 'materials'),
+      care: cellString(row, 'care'),
+      isFeatured: yesNo('is_featured') ?? false,
+      isBestseller: yesNo('is_bestseller') ?? false,
+      isNew: yesNo('is_new') ?? false,
+      returnsAllowed: yesNo('returns_allowed'),
+      exchangeAllowed: yesNo('exchange_allowed'),
+      returnDays,
     });
   }
 
@@ -158,10 +191,14 @@ export async function importProductsFromWorkbook(fileBuffer: Buffer): Promise<Im
     grouped.get(key)!.push(r);
   }
 
-  const [existingCategories, existingProducts] = await Promise.all([
+  const [existingCategories, existingProducts, existingItemGroups, existingNavLinks] = await Promise.all([
     prisma.category.findMany({ select: { id: true, slug: true, nameEn: true, isActive: true } }),
     prisma.product.findMany({ select: { id: true, slug: true, status: true } }),
+    prisma.itemGroup.findMany({ select: { id: true, nameEn: true } }),
+    prisma.navLink.findMany({ select: { id: true, labelEn: true } }),
   ]);
+  const itemGroupIdByName = new Map(existingItemGroups.map((g) => [g.nameEn.toLowerCase(), g.id]));
+  const navLinkIdByLabel = new Map(existingNavLinks.map((n) => [n.labelEn.toLowerCase(), n.id]));
   const categoryBySlug = new Map(existingCategories.map((c) => [c.slug, c]));
   const productBySlug = new Map(existingProducts.map((p) => [p.slug, p]));
   const plannedSlugs = new Set<string>();
@@ -204,25 +241,36 @@ export async function importProductsFromWorkbook(fileBuffer: Buffer): Promise<Im
     }
     plannedSlugs.add(slug);
 
-    // Category: first row's category only; must exist-and-active or be auto-created.
+    // Optional FK lookups: item_group and nav_link by name (case-insensitive).
+    const itemGroupId = firstRow.itemGroup ? (itemGroupIdByName.get(firstRow.itemGroup.toLowerCase()) ?? null) : null;
+    const navLinkId = firstRow.navLink ? (navLinkIdByLabel.get(firstRow.navLink.toLowerCase()) ?? null) : null;
+
+    // Tags: comma-separated string → JSON array; fall back to [categoryName].
+    const tagList = firstRow.tags
+      ? firstRow.tags.split(',').map((t) => t.trim()).filter(Boolean)
+      : firstRow.category ? [firstRow.category] : [];
+
+    // Category: optional — blank = no category (null). If provided, must exist-and-active or is auto-created.
     const catName = firstRow.category;
-    const catSlug = slugify(catName);
-    const category = categoryBySlug.get(catSlug);
-    if (category && !category.isActive) {
-      errors.push({ row: firstRow.excelRow, field: 'category', message: `Category '${catName}' is not active.` });
-      skipped++;
-      continue;
-    }
-    let categoryId: string;
-    if (category) {
-      categoryId = category.id;
-    } else if (categoryIdByName.has(catName.toLowerCase())) {
-      categoryId = categoryIdByName.get(catName.toLowerCase())!;
-    } else {
-      categoryId = randomHexId(12);
-      newCategoryRows.push({ id: categoryId, slug: catSlug, nameEn: catName, displayOrder: categoryOrder++ });
-      categoryIdByName.set(catName.toLowerCase(), categoryId);
-      categoryBySlug.set(catSlug, { id: categoryId, slug: catSlug, nameEn: catName, isActive: true });
+    let categoryId: string | null = null;
+    if (catName) {
+      const catSlug = slugify(catName);
+      const category = categoryBySlug.get(catSlug);
+      if (category && !category.isActive) {
+        errors.push({ row: firstRow.excelRow, field: 'category', message: `Category '${catName}' is not active.` });
+        skipped++;
+        continue;
+      }
+      if (category) {
+        categoryId = category.id;
+      } else if (categoryIdByName.has(catName.toLowerCase())) {
+        categoryId = categoryIdByName.get(catName.toLowerCase())!;
+      } else {
+        categoryId = randomHexId(12);
+        newCategoryRows.push({ id: categoryId, slug: catSlug, nameEn: catName, displayOrder: categoryOrder++ });
+        categoryIdByName.set(catName.toLowerCase(), categoryId);
+        categoryBySlug.set(catSlug, { id: categoryId, slug: catSlug, nameEn: catName, isActive: true });
+      }
     }
 
     // Prices: INR rupees → USD minor units at the configured rate.
@@ -296,12 +344,12 @@ export async function importProductsFromWorkbook(fileBuffer: Buffer): Promise<Im
       shortDescription: { en: '', hi: '' },
       description: { en: firstRow.description, hi: '' },
       categoryId,
-      tags: [catName],
+      tags: tagList,
       basePrice,
       baseSalePrice,
       images: [],
-      materials: { en: '', hi: '' },
-      care: { en: '', hi: '' },
+      materials: { en: firstRow.materials, hi: '' },
+      care: { en: firstRow.care, hi: '' },
       options,
       variants,
     };
@@ -318,22 +366,39 @@ export async function importProductsFromWorkbook(fileBuffer: Buffer): Promise<Im
       continue;
     }
 
-    const productData = {
+    const validStatuses = ['draft', 'active', 'archived'];
+    const fileStatus = validStatuses.includes(firstRow.status) ? firstRow.status : null;
+
+    const productData: Record<string, unknown> = {
       slug,
       nameEn,
       nameSearch: nameEn.toLowerCase(),
       descriptionEn: firstRow.description,
       categoryId,
-      tags: JSON.stringify([catName]),
-      // Same haystack as product save (name + slug + tags + SKUs) so imports are searchable.
-      searchText: buildProductSearchText([nameEn, slug, catName, variants.map((v) => v.sku).join(' ')]),
+      tags: JSON.stringify(tagList),
+      searchText: buildProductSearchText([nameEn, slug, ...tagList, variants.map((v) => v.sku).join(' ')]),
       basePrice,
       baseSalePrice,
+      ...(itemGroupId !== null ? { itemGroupId } : {}),
+      ...(navLinkId !== null ? { navLinkId } : {}),
+      ...(firstRow.seoTitle ? { seoTitleEn: firstRow.seoTitle } : {}),
+      ...(firstRow.seoDescription ? { seoDescriptionEn: firstRow.seoDescription } : {}),
+      ...(firstRow.materials ? { materialsEn: firstRow.materials } : {}),
+      ...(firstRow.care ? { careEn: firstRow.care } : {}),
+      isFeatured: firstRow.isFeatured,
+      isBestseller: firstRow.isBestseller,
+      isNew: firstRow.isNew,
+      ...(firstRow.returnsAllowed !== null ? { returnsAllowed: firstRow.returnsAllowed } : {}),
+      ...(firstRow.exchangeAllowed !== null ? { exchangeAllowed: firstRow.exchangeAllowed } : {}),
+      ...(firstRow.returnDays !== null ? { returnDays: firstRow.returnDays } : {}),
     };
     if (isUpdate) {
+      // On update: apply file status if provided, else keep existing.
+      if (fileStatus) productData.status = fileStatus;
       productUpdates.push({ id: productId, data: productData });
       updated++;
     } else {
+      // New products always start as draft (no images → can't activate yet).
       productCreates.push({ id: productId, ...productData, status: 'draft', displayOrder: displayOrder++ });
       imported++;
     }

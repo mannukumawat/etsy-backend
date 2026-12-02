@@ -44,6 +44,10 @@ function buildProductListWhere(query: ProductListQuery, threshold: number): { sq
     conds.push('itemGroupId = ?');
     params.push(query.itemGroup);
   }
+  if (query.navLink) {
+    conds.push('navLinkId = ?');
+    params.push(query.navLink);
+  }
   if (query.flag === 'featured') conds.push('isFeatured = 1');
   else if (query.flag === 'bestseller') conds.push('isBestseller = 1');
   else if (query.flag === 'new') conds.push('isNew = 1');
@@ -221,7 +225,7 @@ export async function changeProductStatus(id: string, status: ProductStatus) {
         check.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })),
       );
     }
-    if (!current.category.isActive) throw conflict('Its category is inactive, so it would stay hidden. Activate the category first.');
+    if (current.category && !current.category.isActive) throw conflict('Its category is inactive, so it would stay hidden. Activate the category first.');
   }
 
   const row = await prisma.product.update({ where: { id: current.id }, data: { status }, include: PRODUCT_INCLUDE });
@@ -395,6 +399,7 @@ async function saveProduct(existingId: string | null, input: ProductInput): Prom
           salePrice: v.salePrice,
           stock: preservedStock ?? v.stock,
           imageIds: stringifyJson(v.imageIds),
+          isVisible: v.isVisible,
           position,
         };
       });

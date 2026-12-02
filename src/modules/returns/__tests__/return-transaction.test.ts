@@ -8,7 +8,7 @@ const mocks = vi.hoisted(() => {
   process.env.JWT_SECRET ??= 'test-only-jwt-secret-0123456789';
   const tx = {
     orderLine: {
-      findUnique: vi.fn(async () => ({ quantity: 2, cancelledQty: 0, returnedQty: 0 })),
+      findUnique: vi.fn(async () => ({ quantity: 2, cancelledQty: 0, returnedQty: 0, exchangedQty: 0 })),
       update: vi.fn(),
     },
     returnRequest: { findMany: vi.fn(async () => []), create: vi.fn(), update: vi.fn() },
@@ -57,6 +57,7 @@ const line = {
   quantity: 2,
   cancelledQty: 0,
   returnedQty: 0,
+  exchangedQty: 0,
   deliveredAt: new Date(Date.now() - 24 * 60 * 60 * 1000),
   returnWindowDays: null,
   unitPrice: 9000,
@@ -110,7 +111,7 @@ beforeEach(() => {
   mocks.prisma.returnRequest.findUnique.mockResolvedValue(returnRow());
   mocks.prisma.returnRequest.findMany.mockResolvedValue([]);
   mocks.prisma.customerBankAccount.findFirst.mockResolvedValue({ id: 'bac-1' });
-  mocks.tx.orderLine.findUnique.mockResolvedValue({ quantity: 2, cancelledQty: 0, returnedQty: 0 });
+  mocks.tx.orderLine.findUnique.mockResolvedValue({ quantity: 2, cancelledQty: 0, returnedQty: 0, exchangedQty: 0 });
   mocks.tx.returnRequest.findMany.mockResolvedValue([]);
 });
 
@@ -168,6 +169,13 @@ describe('requestReturn transaction (H15)', () => {
     });
 
     await expect(requestReturn('cust-1', input)).rejects.toMatchObject({ code: 'conflict' });
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('rejects a return when every unit is already reserved for exchange', async () => {
+    mocks.prisma.orderLine.findUnique.mockResolvedValue({ ...line, exchangedQty: 2 });
+
+    await expect(requestReturn('cust-1', input)).rejects.toMatchObject({ code: 'validation' });
     expect(prisma.$transaction).not.toHaveBeenCalled();
   });
 });

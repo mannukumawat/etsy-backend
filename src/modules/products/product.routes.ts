@@ -18,6 +18,7 @@ export function parseProductListQuery(query: Record<string, unknown>): ProductLi
     sort: String(query.sort ?? 'updated').trim(),
     dir: query.dir === 'asc' ? 'asc' : 'desc',
     itemGroup: String(query.itemGroup ?? '').trim(),
+    navLink: String(query.navLink ?? '').trim(),
     page: parsePage(query.page),
     pageSize: parsePageSize(query.pageSize),
   };

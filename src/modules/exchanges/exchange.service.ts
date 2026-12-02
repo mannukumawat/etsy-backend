@@ -120,10 +120,10 @@ async function loadExchangeForCustomer(ref: string, customerId: string) {
   if (!row) throw notFound('Exchange request not found.');
   const order = await prisma.order.findFirst({
     where: { id: row.orderId, customerId, customerKind: 'account' },
-    select: { id: true },
+    select: { id: true, currency: true },
   });
   if (!order) throw notFound('Exchange request not found.');
-  return toExchangeRequestRow(row);
+  return { row: toExchangeRequestRow(row), currency: order.currency as string };
 }
 
 /** Creates an exchange request for a delivered order line and reserves the exchanged quantity. */
@@ -140,6 +140,28 @@ export async function requestExchange(customerId: string, input: CreateExchangeI
   const line = await prisma.orderLine.findUnique({ where: { id: input.lineId } });
   if (!line || line.orderId !== input.orderId) throw notFound('Order line not found.');
 
+  const sourceExchange = input.sourceExchangeRef
+    ? await prisma.exchangeRequest.findFirst({
+        where: {
+          reference: input.sourceExchangeRef,
+          orderId: input.orderId,
+          orderLineId: input.lineId,
+          status: { in: ['delivered', 'closed'] },
+        },
+      })
+    : null;
+  if (input.sourceExchangeRef && !sourceExchange) {
+    throw conflict('This replacement has not been delivered or is not eligible for another exchange.');
+  }
+  const isReplacementExchange = sourceExchange != null;
+  const currentVariantId = sourceExchange?.replacementVariantId ?? line.variantId;
+  const currentQuantity = sourceExchange
+    ? (sourceExchange.approvedQty ?? sourceExchange.requestedQty)
+    : line.quantity;
+  const currentUnitPrice = sourceExchange
+    ? line.unitPrice + Math.round(sourceExchange.priceDifference / currentQuantity)
+    : line.unitPrice;
+
   // Exchange window: line override, else the product's returnDays, else the 7-day
   // default — measured from the line's deliveredAt, falling back to the order's
   // delivered event. Never order.updatedAt (M4).
@@ -150,9 +172,11 @@ export async function requestExchange(customerId: string, input: CreateExchangeI
   if (product && !product.exchangeAllowed) {
     throw conflict('This product is not eligible for exchanges.');
   }
-  const deliveredEventAt = line.deliveredAt ? null : await findDeliveredEventAt(input.orderId);
+  const deliveredEventAt = isReplacementExchange
+    ? sourceExchange!.deliveredAt
+    : (line.deliveredAt ? null : await findDeliveredEventAt(input.orderId));
   const window = resolveDeliveryWindow({
-    deliveredAt: line.deliveredAt,
+    deliveredAt: isReplacementExchange ? sourceExchange!.deliveredAt : line.deliveredAt,
     deliveredEventAt,
     lineWindowDays: line.returnWindowDays,
     productReturnDays: product?.returnDays ?? null,
@@ -161,15 +185,15 @@ export async function requestExchange(customerId: string, input: CreateExchangeI
 
   // Quantity check (early, customer-facing); re-validated inside the transaction below.
   const activeExchanges = await prisma.exchangeRequest.findMany({
-    where: { orderLineId: input.lineId, status: { notIn: ['rejected', 'withdrawn', 'closed'] } },
+    where: { orderLineId: input.lineId, originalVariantId: currentVariantId, status: { notIn: ['rejected', 'withdrawn', 'closed'] } },
     select: { requestedQty: true },
   });
   const pendingQty = activeExchanges.reduce((s: number, r: { requestedQty: number }) => s + r.requestedQty, 0);
   assertExchangeableQty({
-    quantity: line.quantity,
-    cancelledQty: line.cancelledQty,
-    returnedQty: line.returnedQty,
-    exchangedQty: line.exchangedQty,
+    quantity: currentQuantity,
+    cancelledQty: isReplacementExchange ? 0 : line.cancelledQty,
+    returnedQty: 0,
+    exchangedQty: isReplacementExchange ? 0 : line.exchangedQty,
     pendingQty,
     qty: input.qty,
   });
@@ -197,7 +221,7 @@ export async function requestExchange(customerId: string, input: CreateExchangeI
   });
   const priceDifference = computePriceDifference({
     replacementBaseMinor: replacementVariant.salePrice ?? replacementVariant.price,
-    lineUnitPrice: line.unitPrice,
+    lineUnitPrice: currentUnitPrice,
     qty: input.qty,
     currency: order.currency,
     rateSnapshotJson: order.rateSnapshotJson,
@@ -214,14 +238,14 @@ export async function requestExchange(customerId: string, input: CreateExchangeI
     const freshLine = await tx.orderLine.findUnique({ where: { id: input.lineId } });
     if (!freshLine) throw notFound('Order line not found.');
     const freshPending = await tx.exchangeRequest.findMany({
-      where: { orderLineId: input.lineId, status: { notIn: ['rejected', 'withdrawn', 'closed'] } },
+      where: { orderLineId: input.lineId, originalVariantId: currentVariantId, status: { notIn: ['rejected', 'withdrawn', 'closed'] } },
       select: { requestedQty: true },
     });
     assertExchangeableQty({
-      quantity: freshLine.quantity,
-      cancelledQty: freshLine.cancelledQty,
-      returnedQty: freshLine.returnedQty,
-      exchangedQty: freshLine.exchangedQty,
+      quantity: isReplacementExchange ? currentQuantity : freshLine.quantity,
+      cancelledQty: isReplacementExchange ? 0 : freshLine.cancelledQty,
+      returnedQty: 0,
+      exchangedQty: isReplacementExchange ? 0 : freshLine.exchangedQty,
       pendingQty: freshPending.reduce((s: number, r: { requestedQty: number }) => s + r.requestedQty, 0),
       qty: input.qty,
     });
@@ -232,7 +256,7 @@ export async function requestExchange(customerId: string, input: CreateExchangeI
         reference,
         orderId: input.orderId,
         orderLineId: input.lineId,
-        originalVariantId: line.variantId,
+        originalVariantId: currentVariantId,
         replacementVariantId: input.replacementVariantId,
         requestedQty: input.qty,
         reason: input.reason,
@@ -244,10 +268,12 @@ export async function requestExchange(customerId: string, input: CreateExchangeI
     });
 
     // Reserve exchanged qty
-    await tx.orderLine.update({
-      where: { id: input.lineId },
-      data: { exchangedQty: { increment: input.qty } },
-    });
+    if (!isReplacementExchange) {
+      await tx.orderLine.update({
+        where: { id: input.lineId },
+        data: { exchangedQty: { increment: input.qty } },
+      });
+    }
 
     await tx.exchangeEvent.create({
       data: {
@@ -287,14 +313,14 @@ export async function listCustomerExchanges(customerId: string) {
 }
 
 export async function getCustomerExchange(customerId: string, reference: string) {
-  const row = await loadExchangeForCustomer(reference, customerId);
+  const { row, currency } = await loadExchangeForCustomer(reference, customerId);
   const { events } = await fetchExchangeWithEvents(row.id);
-  return { row, events };
+  return { row, events, currency };
 }
 
 /** Withdraws a still-unreviewed request and releases the reserved quantity. Returns the reference. */
 export async function withdrawExchange(customerId: string, reference: string) {
-  const row = await loadExchangeForCustomer(reference, customerId);
+  const { row } = await loadExchangeForCustomer(reference, customerId);
   if (row.status !== 'requested') {
     throw conflict('This exchange request can no longer be withdrawn — it has already been reviewed.');
   }
@@ -306,9 +332,9 @@ export async function withdrawExchange(customerId: string, reference: string) {
     });
     const line = await tx.orderLine.findUnique({
       where: { id: row.order_line_id },
-      select: { exchangedQty: true },
+      select: { exchangedQty: true, variantId: true },
     });
-    if (line) {
+    if (line && (!line.variantId || row.original_variant_id === line.variantId)) {
       await tx.orderLine.update({
         where: { id: row.order_line_id },
         data: { exchangedQty: Math.max(0, line.exchangedQty - row.requested_qty) },
