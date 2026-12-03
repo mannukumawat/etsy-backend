@@ -117,7 +117,8 @@ export const taxSettingsSchema = z
   });
 export type TaxSettingsInput = z.infer<typeof taxSettingsSchema>;
 
-export const SUPPORTED_CURRENCY_CODES = ['USD', 'INR', 'EUR', 'GBP'] as const;
+export const SUPPORTED_CURRENCY_CODES = ['USD', 'INR', 'EUR', 'GBP', 'AED', 'JPY', 'AUD', 'CAD', 'SGD', 'ZAR', 'CHF', 'CNY', 'HKD', 'SEK', 'NOK', 'DKK', 'MXN', 'BRL', 'THB', 'MYR', 'IDR', 'PHP', 'NGN', 'KES', 'EGP', 'SAR', 'QAR', 'KWD', 'OMR', 'BHD', 'JOD', 'PKR', 'BDT', 'LKR', 'NPR'] as const;
+const REQUIRED_CURRENCY_CODES = ['USD'] as const;
 
 const currencyConfigSchema = z.object({
   code: z.enum(SUPPORTED_CURRENCY_CODES),
@@ -133,7 +134,7 @@ export const currencySettingsSchema = z
   .object({ currencies: z.array(currencyConfigSchema) })
   .superRefine((input, ctx) => {
     const codes = input.currencies.map((c) => c.code);
-    for (const required of SUPPORTED_CURRENCY_CODES) {
+    for (const required of REQUIRED_CURRENCY_CODES) {
       if (!codes.includes(required)) ctx.addIssue({ code: 'custom', path: ['currencies'], message: `${required} cannot be removed.` });
     }
     if (new Set(codes).size !== codes.length) ctx.addIssue({ code: 'custom', path: ['currencies'], message: 'Duplicate currency code.' });
