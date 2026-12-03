@@ -243,6 +243,31 @@ export async function changeProductStatus(id: string, status: ProductStatus) {
  * order snapshots). The deletion itself is recorded in the audit log, in the same
  * transaction, with the actor and the filters that selected the set.
  */
+export async function deleteSelectedProducts(actor: string, ids: string[]) {
+  if (!ids.length) return { deleted: 0 };
+  const deleted = await prisma.$transaction(async (tx) => {
+    const where = { productId: { in: ids } };
+    const productWhere = { id: { in: ids } };
+    const optionValueWhere = { option: { productId: { in: ids } } };
+    await tx.productImage.deleteMany({ where });
+    await tx.productOptionValue.deleteMany({ where: optionValueWhere });
+    await tx.productOption.deleteMany({ where: productWhere });
+    await tx.productVariant.deleteMany({ where: productWhere });
+    await tx.productSpec.deleteMany({ where: productWhere });
+    const result = await tx.product.deleteMany({ where: productWhere });
+    const deletedCount = result?.count ?? 0;
+    await recordAuditLog(tx, {
+      actor,
+      action: 'products.delete_selected',
+      targetType: 'products',
+      targetId: null,
+      detail: `Deleted ${deletedCount} selected product(s). Media files and inventory history were kept.`,
+    });
+    return deletedCount;
+  });
+  return { deleted };
+}
+
 export async function deleteAllProducts(actor: string, query?: ProductListQuery) {
   const ids = query ? await listProductIds(query) : null;
   const deleted = await prisma.$transaction(async (tx) => {

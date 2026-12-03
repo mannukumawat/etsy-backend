@@ -41,7 +41,7 @@ publicItemGroupsRouter.get(
         }),
       }))
       .filter((group) => group.products.length > 0);
-    res.set('Cache-Control', 'public, s-maxage=60, stale-while-revalidate=300');
+    res.set('Cache-Control', 'no-store');
     res.json({ items });
   }),
 );

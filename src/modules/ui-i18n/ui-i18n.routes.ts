@@ -13,7 +13,7 @@ uiI18nPublicRouter.get(
     if (!isSupportedUiLang(lng)) return res.json({});
     const overrides = await loadOverrides(bundleLang(lng));
     // M20: the edge needs s-maxage to cache this at all — max-age alone only governs the browser.
-    res.set('Cache-Control', 'public, max-age=60, s-maxage=60');
+    res.set('Cache-Control', 'no-store');
     res.json(overrides);
   }),
 );

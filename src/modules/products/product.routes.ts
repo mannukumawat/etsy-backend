@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { route } from '../../shared/http/async-route.js';
 import { parsePage, parsePageSize } from '../../shared/utils/pagination.js';
 import { productInputSchema, statusSchema } from './product.schema.js';
-import { assertProductExists, changeProductStatus, checkProductAvailability, createProduct, deleteAllProducts, duplicateProduct, getProductById, listProducts, updateProduct } from './product.service.js';
+import { assertProductExists, changeProductStatus, checkProductAvailability, createProduct, deleteAllProducts, deleteSelectedProducts, duplicateProduct, getProductById, listProducts, updateProduct } from './product.service.js';
 import type { ProductListQuery } from './product.types.js';
 
 export const productRouter = Router();
@@ -93,6 +93,16 @@ productRouter.patch(
     const { status } = statusSchema.parse(req.body);
     const product = await changeProductStatus(req.params.id, status);
     res.json(product);
+  }),
+);
+
+/** Delete a specific set of products by ID. Body: { ids: string[] }. */
+productRouter.post(
+  '/delete-selected',
+  route(async (req, res) => {
+    const ids: string[] = Array.isArray(req.body.ids) ? req.body.ids.filter((id: unknown) => typeof id === 'string') : [];
+    const { deleted } = await deleteSelectedProducts(req.owner!.email, ids);
+    res.json({ ok: true, deleted });
   }),
 );
 

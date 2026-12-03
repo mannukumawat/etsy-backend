@@ -134,19 +134,21 @@ export function createApp() {
   // M17: gzip JSON responses over 1 KB. (Vercel's edge may also compress, but that is
   // not verified from source — the app compresses its own responses either way.)
   app.use(compression({ threshold: COMPRESSION_MIN_BYTES }));
-  // Serve frequently-read public catalogue/content from Vercel's edge after the first request.
-  // This avoids paying a serverless cold start and database round trip on every page navigation.
+  // Keep Admin-managed storefront JSON out of browser/edge caches. Immutable media uses
+  // a separate long-lived caching policy because a changed asset receives a new media ID.
   // M20: the currency cron path is excluded (a cron response must never be served from the
   // edge cache), and the window is short (30 s cache, 60 s stale-while-revalidate).
   // NOTE: there is no edge purge on product/settings save — purging needs a Vercel API
   // token, which this project does not have, so app code cannot invalidate the edge
-  // cache; stale catalogue data ages out within the window above instead.
+  // cache; serving these responses with no-store makes a manual refresh deterministic.
   app.use((req, res, next) => {
     const cacheablePublicGet =
       req.method === 'GET' &&
       !req.path.startsWith('/api/settings/cron/') &&
       /^\/api\/(products|categories|settings|content|help|i18n|nav-links|item-groups|collections)(\/|$)/.test(req.path);
-    if (cacheablePublicGet) res.set('Cache-Control', 'public, s-maxage=30, stale-while-revalidate=60');
+    // These responses are changed by Admin and there is no edge-purge integration.
+    // A storefront refresh must therefore reach the current database state.
+    if (cacheablePublicGet) res.set('Cache-Control', 'no-store');
     next();
   });
   // Raw-body webhooks MUST be mounted before express.json() — once express.json() runs the Buffer

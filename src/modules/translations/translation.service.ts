@@ -189,6 +189,66 @@ export async function listTranslations({ q, status, lang, page, pageSize }: Tran
   return { items: items.slice((current - 1) * pageSize, current * pageSize), total, page: current, pageCount, pageSize, sourceCount: sources.length, counts };
 }
 
+/** Translate one string via Google Translate's public (unofficial) endpoint — no API key needed. */
+async function googleTranslate(text: string, targetLang: string): Promise<string> {
+  const url = new URL('https://translate.googleapis.com/translate_a/single');
+  url.searchParams.set('client', 'gtx');
+  url.searchParams.set('sl', 'en');
+  url.searchParams.set('tl', targetLang);
+  url.searchParams.set('dt', 't');
+  url.searchParams.set('q', text);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15_000);
+  try {
+    const res = await fetch(url.toString(), { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: controller.signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json() as [Array<[string, string, ...unknown[]]>, ...unknown[]];
+    return (data[0] ?? []).map((p) => p[0] ?? '').join('');
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const delay = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+export async function autoTranslateContentStrings(lang: ContentLang): Promise<{ translated: number; failed: number; skipped: number }> {
+  const sources = await storeSources();
+  const hashes = sources.map((s) => sourceHash(s.text));
+  const existing = await prisma.contentTranslation.findMany({ where: { lang, sourceHash: { in: hashes } }, select: { sourceHash: true } });
+  const existingSet = new Set(existing.map((e) => e.sourceHash));
+  const untranslated = sources.filter((s) => !existingSet.has(sourceHash(s.text)));
+  const skipped = sources.length - untranslated.length;
+  if (!untranslated.length) return { translated: 0, failed: 0, skipped };
+
+  let translated = 0;
+  let failed = 0;
+
+  // 5 concurrent, 150ms between groups to avoid rate limiting
+  const CONCURRENCY = 5;
+  for (let i = 0; i < untranslated.length; i += CONCURRENCY) {
+    const chunk = untranslated.slice(i, i + CONCURRENCY);
+    const results = await Promise.allSettled(chunk.map((s) => googleTranslate(s.text, lang)));
+    for (let j = 0; j < chunk.length; j++) {
+      const r = results[j];
+      const src = chunk[j];
+      if (r.status === 'rejected' || !r.value?.trim()) { failed++; continue; }
+      try {
+        const hash = sourceHash(src.text);
+        await prisma.contentTranslation.upsert({
+          where: { lang_sourceHash: { lang, sourceHash: hash } },
+          create: { lang, sourceHash: hash, source: src.text, text: r.value.trim() },
+          update: { text: r.value.trim() },
+        });
+        translationCache.delete(translationCacheKey(lang, hash));
+        translated++;
+      } catch { failed++; }
+    }
+    if (i + CONCURRENCY < untranslated.length) await delay(150);
+  }
+
+  return { translated, failed, skipped };
+}
+
 /** Empty text removes the translation (that string then shows in English). */
 export async function saveTranslation({ source, lang, text }: UpsertTranslationInput): Promise<{ removed: boolean }> {
   const hash = sourceHash(source);

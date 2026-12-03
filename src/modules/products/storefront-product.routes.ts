@@ -17,7 +17,7 @@ storefrontProductRouter.get(
     const ids = String(req.query.ids ?? '').split(',').map((s) => s.trim()).filter(Boolean);
     const limit = Math.min(STOREFRONT_MAX_LIMIT, Math.max(1, Number(req.query.limit) || STOREFRONT_DEFAULT_LIMIT));
     const page = Math.max(1, Math.floor(Number(req.query.page) || 1));
-    res.set('Cache-Control', 'public, s-maxage=30, stale-while-revalidate=60');
+    res.set('Cache-Control', 'no-store');
     res.json(await listStorefrontProducts({ q, categories, ids, page, limit }));
   }),
 );
@@ -25,7 +25,7 @@ storefrontProductRouter.get(
 storefrontProductRouter.get(
   '/products/:slug',
   route(async (req, res) => {
-    res.set('Cache-Control', 'public, s-maxage=30, stale-while-revalidate=60');
+    res.set('Cache-Control', 'no-store');
     res.json(await getStorefrontProductBySlug(req.params.slug));
   }),
 );
