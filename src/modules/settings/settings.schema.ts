@@ -1,5 +1,8 @@
 import { z } from 'zod';
 import { localized } from '../../shared/validation/common.schema.js';
+import { SUPPORTED_CURRENCY_CODES } from './currency-directory.js';
+
+export { SUPPORTED_CURRENCY_CODES } from './currency-directory.js';
 
 const urlOrEmpty = z
   .string()
@@ -117,7 +120,6 @@ export const taxSettingsSchema = z
   });
 export type TaxSettingsInput = z.infer<typeof taxSettingsSchema>;
 
-export const SUPPORTED_CURRENCY_CODES = ['USD', 'INR', 'EUR', 'GBP', 'AED', 'JPY', 'AUD', 'NZD', 'CAD', 'SGD', 'ZAR', 'CHF', 'CNY', 'HKD', 'SEK', 'NOK', 'DKK', 'MXN', 'BRL', 'THB', 'MYR', 'IDR', 'PHP', 'NGN', 'KES', 'EGP', 'SAR', 'QAR', 'KWD', 'OMR', 'BHD', 'JOD', 'PKR', 'BDT', 'LKR', 'NPR'] as const;
 const REQUIRED_CURRENCY_CODES = ['USD'] as const;
 
 const currencyConfigSchema = z.object({

@@ -5,6 +5,7 @@ import { badRequest, HttpError, notFound } from '../../shared/errors/http-error.
 import { recordAuditLog } from '../../shared/utils/audit-log.js';
 import { stringifyJson } from '../../shared/utils/json.js';
 import { syncLiveRates } from './exchange-rate.service.js';
+import { CURRENCY_META as ALL_CURRENCY_META } from './currency-directory.js';
 import { toAdminSettings, toPublicSettings } from './settings.mapper.js';
 import type { CurrencySettingsInput, ShippingSettingsInput, StoreSettingsInput, TaxSettingsInput } from './settings.schema.js';
 
@@ -246,7 +247,7 @@ export async function saveLocales(
       update: {},
     });
     for (const code of uniqueCurrencies) {
-      const meta = CURRENCY_META[code] ?? { name: code, fractionDigits: 2 };
+      const meta = ALL_CURRENCY_META[code] ?? CURRENCY_META[code] ?? { name: code, fractionDigits: 2 };
       const existing = await tx.currencyConfig.findFirst({ where: { settingsId: 'singleton', code } });
       if (!existing) {
         await tx.currencyConfig.create({
@@ -258,6 +259,13 @@ export async function saveLocales(
         });
       }
     }
+
+    // Localization is the source of truth for shopper currencies. Remove a currency only after its
+    // last locale is removed; shared currencies (for example EUR) remain while any locale uses them.
+    // USD is the store's base currency and must always remain available.
+    await tx.currencyConfig.deleteMany({
+      where: { settingsId: 'singleton', code: { not: 'USD', notIn: uniqueCurrencies } },
+    });
 
   });
   return loadRegions();
