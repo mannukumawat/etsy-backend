@@ -1,6 +1,6 @@
 import { prisma } from '../../shared/database/prisma.js';
 import { sha256Hex } from '../../shared/utils/crypto.js';
-import { CONTENT_LANGS, type ContentLang, type UpsertTranslationInput } from './translation.schema.js';
+import { getContentLangs, type ContentLang, type UpsertTranslationInput } from './translation.schema.js';
 
 // Storefront content translation.
 //
@@ -168,17 +168,21 @@ export interface TranslationListQuery {
  *  storefront shows right now. */
 export async function listTranslations({ q, status, lang, page, pageSize }: TranslationListQuery) {
   const sources = await storeSources();
+  // Counts and per-row translation values must follow the languages enabled in Admin. The legacy
+  // synchronous list did not contain newer codes such as `ja` and `es-MX`, leaving their tab counts
+  // blank and hiding already-saved values from the editor.
+  const contentLangs = await getContentLangs();
   const rows = await prisma.contentTranslation.findMany({ where: { sourceHash: { in: sources.map((s) => sourceHash(s.text)) } }, select: { lang: true, sourceHash: true, text: true } });
   const byKey = new Map(rows.map((r) => [`${r.lang}:${r.sourceHash}`, r.text]));
 
   let items = sources.map((s) => {
     const h = sourceHash(s.text);
-    const translations = Object.fromEntries(CONTENT_LANGS.map((l) => [l, byKey.get(`${l}:${h}`) ?? '']));
+    const translations = Object.fromEntries(contentLangs.map((l) => [l, byKey.get(`${l}:${h}`) ?? '']));
     return { source: s.text, where: s.where, translations };
   });
-  const counts = Object.fromEntries(CONTENT_LANGS.map((l) => [l, items.filter((i) => i.translations[l]).length]));
+  const counts = Object.fromEntries(contentLangs.map((l) => [l, items.filter((i) => i.translations[l]).length]));
 
-  const langs = lang ? [lang] : [...CONTENT_LANGS];
+  const langs = lang ? [lang] : contentLangs;
   if (status === 'missing') items = items.filter((i) => langs.some((l) => !i.translations[l]));
   if (status === 'translated') items = items.filter((i) => langs.every((l) => i.translations[l]));
   if (q) items = items.filter((i) => i.source.toLowerCase().includes(q) || i.where.some((w) => w.toLowerCase().includes(q)) || Object.values(i.translations).some((t) => t.toLowerCase().includes(q)));
