@@ -14,14 +14,16 @@ import type { CurrencySettingsInput, ShippingSettingsInput, StoreSettingsInput, 
 // replaces exactly one section, matching the five separate admin settings pages.
 
 export async function loadAdminSettings() {
-  const [store, shipping, tax, currencies] = await Promise.all([
+  const [store, shipping, tax, currencies, regions] = await Promise.all([
     prisma.storeSettings.findUniqueOrThrow({ where: { id: 'singleton' } }),
     prisma.shippingSettings.findUniqueOrThrow({ where: { id: 'singleton' }, include: { zones: { orderBy: { position: 'asc' } } } }),
     prisma.taxSettings.findUniqueOrThrow({ where: { id: 'singleton' }, include: { rules: true } }),
     prisma.currencySettings.findUniqueOrThrow({ where: { id: 'singleton' }, include: { currencies: true } }),
+    prisma.supportedRegion.findMany({ where: { enabled: true }, orderBy: { position: 'asc' } }),
   ]);
   return {
     ...toAdminSettings({ store, shipping, tax, currencies }),
+    regions: regions.map((r) => ({ code: r.code, name: r.name, languageCode: r.languageCode, currency: r.currency, enabled: r.enabled, position: r.position })),
     // M13: admin-only delivery status for password-reset emails. The customer reset
     // endpoint always answers { ok: true } (no user-enumeration leak), so this is the
     // only place that says whether a reset email can actually be delivered. Never
