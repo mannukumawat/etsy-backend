@@ -57,15 +57,18 @@ export async function saveStoreSettings(input: StoreSettingsInput, actor: string
 
 export async function saveShippingSettings(input: ShippingSettingsInput, actor: string) {
   await prisma.$transaction(async (tx) => {
+    const enabledRegions = await tx.supportedRegion.findMany({ where: { enabled: true }, select: { code: true } });
+    const allowedCodes = new Set(enabledRegions.map((r) => r.code));
+    const filteredZones = input.zones.map((z) => ({ ...z, countries: z.countries.filter((c) => allowedCodes.has(c)) }));
     await tx.shippingSettings.upsert({
       where: { id: 'singleton' },
       create: { id: 'singleton', unsupportedMessageEn: input.unsupportedMessage.en, unsupportedMessageHi: input.unsupportedMessage.hi, freeShippingThreshold: input.freeShippingThreshold ?? null },
       update: { unsupportedMessageEn: input.unsupportedMessage.en, unsupportedMessageHi: input.unsupportedMessage.hi, freeShippingThreshold: input.freeShippingThreshold ?? null },
     });
     await tx.shippingZone.deleteMany({ where: { settingsId: 'singleton' } });
-    if (input.zones.length) {
+    if (filteredZones.length) {
       await tx.shippingZone.createMany({
-        data: input.zones.map((z, position) => ({
+        data: filteredZones.map((z, position) => ({
           settingsId: 'singleton',
           nameEn: z.name,
           countries: stringifyJson(z.countries),
@@ -75,23 +78,26 @@ export async function saveShippingSettings(input: ShippingSettingsInput, actor: 
         })),
       });
     }
-    await recordAuditLog(tx, { actor, action: 'settings.shipping', targetType: 'settings', targetId: 'shipping', detail: `Shipping settings updated (${input.zones.length} zone(s), free-shipping threshold ${input.freeShippingThreshold == null ? 'off' : `${input.freeShippingThreshold} USD minor`}).` });
+    await recordAuditLog(tx, { actor, action: 'settings.shipping', targetType: 'settings', targetId: 'shipping', detail: `Shipping settings updated (${filteredZones.length} zone(s), free-shipping threshold ${input.freeShippingThreshold == null ? 'off' : `${input.freeShippingThreshold} USD minor`}).` });
   });
   return loadAdminSettings();
 }
 
 export async function saveTaxSettings(input: TaxSettingsInput, actor: string) {
   await prisma.$transaction(async (tx) => {
+    const enabledRegions = await tx.supportedRegion.findMany({ where: { enabled: true }, select: { code: true } });
+    const allowedCodes = new Set(enabledRegions.map((r) => r.code));
+    const filteredRules = input.rules.filter((r) => allowedCodes.has(r.country));
     await tx.taxSettings.upsert({
       where: { id: 'singleton' },
       create: { id: 'singleton', pricesIncludeTax: input.pricesIncludeTax, defaultRate: input.defaultRate },
       update: { pricesIncludeTax: input.pricesIncludeTax, defaultRate: input.defaultRate },
     });
     await tx.taxRule.deleteMany({ where: { settingsId: 'singleton' } });
-    if (input.rules.length) {
-      await tx.taxRule.createMany({ data: input.rules.map((r) => ({ settingsId: 'singleton', country: r.country, region: r.region, rate: r.rate, label: r.label })) });
+    if (filteredRules.length) {
+      await tx.taxRule.createMany({ data: filteredRules.map((r) => ({ settingsId: 'singleton', country: r.country, region: r.region, rate: r.rate, label: r.label })) });
     }
-    await recordAuditLog(tx, { actor, action: 'settings.tax', targetType: 'settings', targetId: 'tax', detail: `Tax settings updated (${input.rules.length} rule(s), default rate ${input.defaultRate}%, prices ${input.pricesIncludeTax ? 'include' : 'exclude'} tax).` });
+    await recordAuditLog(tx, { actor, action: 'settings.tax', targetType: 'settings', targetId: 'tax', detail: `Tax settings updated (${filteredRules.length} rule(s), default rate ${input.defaultRate}%, prices ${input.pricesIncludeTax ? 'include' : 'exclude'} tax).` });
   });
   return loadAdminSettings();
 }
