@@ -55,9 +55,18 @@ customerAuthRouter.post(
   customerLoginIpLimiter,
   customerLoginAccountLimiter,
   route(async (req, res) => {
-    const { email, password } = customerLoginSchema.parse(req.body);
+    const { email, password, timezone, prefCurrency, loginCountry } = customerLoginSchema.parse(req.body);
     const customer = await verifyCustomerCredentials(email, password);
     if (!customer) throw unauthorized('Email or password is incorrect.');
+    await prisma.customer.update({
+      where: { id: customer.id },
+      data: {
+        lastLoginAt: new Date(),
+        ...(timezone && { timezone }),
+        ...(prefCurrency && { prefCurrency }),
+        ...(loginCountry && { loginCountry }),
+      },
+    });
     const csrfToken = issueCustomerSession(res, customer);
     res.json({ customer: toCustomerPublic(customer), csrfToken });
   }),

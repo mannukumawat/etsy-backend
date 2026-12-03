@@ -12,7 +12,7 @@ const netPaid = (o: { paymentStatus: string; total: number; refundedTotal: numbe
 const toUsd = (amount: number, rate: number) => (rate > 0 ? Math.round(amount / rate) : 0);
 const guestId = (email: string) => `guest:${email.toLowerCase()}`;
 
-function summarize(id: string, kind: 'account' | 'guest', name: string, email: string, phone: string, createdAt: string | null, orders: Array<{ paymentStatus: string; total: number; refundedTotal: number; rateSnapshotJson: string; createdAt: Date }>) {
+function summarize(id: string, kind: 'account' | 'guest', name: string, email: string, phone: string, createdAt: string | null, orders: Array<{ paymentStatus: string; total: number; refundedTotal: number; rateSnapshotJson: string; createdAt: Date }>, meta?: { timezone?: string | null; prefCurrency?: string | null; loginCountry?: string | null; lastLoginAt?: Date | null }) {
   return {
     id,
     kind,
@@ -20,6 +20,10 @@ function summarize(id: string, kind: 'account' | 'guest', name: string, email: s
     email,
     phone: phone || null,
     createdAt,
+    timezone: meta?.timezone ?? null,
+    prefCurrency: meta?.prefCurrency ?? null,
+    loginCountry: meta?.loginCountry ?? null,
+    lastLoginAt: meta?.lastLoginAt?.toISOString() ?? null,
     orderCount: orders.length,
     paidOrderCount: orders.filter((o) => wasPaid(o.paymentStatus)).length,
     spentUsd: orders.reduce((s, o) => s + toUsd(netPaid(o), (JSON.parse(o.rateSnapshotJson) as { rate: number }).rate), 0),
@@ -32,13 +36,13 @@ function summarize(id: string, kind: 'account' | 'guest', name: string, email: s
 
 async function allSummaries() {
   const [customers, orders] = await Promise.all([
-    prisma.customer.findMany(),
+    prisma.customer.findMany({ select: { id: true, name: true, email: true, phone: true, createdAt: true, timezone: true, prefCurrency: true, loginCountry: true, lastLoginAt: true } }),
     prisma.order.findMany({ select: { customerId: true, customerKind: true, customerName: true, customerEmail: true, customerPhone: true, paymentStatus: true, total: true, refundedTotal: true, rateSnapshotJson: true, createdAt: true } }),
   ]);
 
   const accounts = customers.map((c) => {
     const own = orders.filter((o) => o.customerKind === 'account' && o.customerId === c.id);
-    return summarize(c.id, 'account', c.name, c.email, c.phone, c.createdAt.toISOString(), own);
+    return summarize(c.id, 'account', c.name, c.email, c.phone, c.createdAt.toISOString(), own, { timezone: c.timezone, prefCurrency: c.prefCurrency, loginCountry: c.loginCountry, lastLoginAt: c.lastLoginAt });
   });
 
   const guestGroups = new Map<string, typeof orders>();

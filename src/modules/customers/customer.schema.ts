@@ -25,7 +25,13 @@ export const customerRegisterSchema = z.object({
 });
 export type CustomerRegisterInput = z.infer<typeof customerRegisterSchema>;
 
-export const customerLoginSchema = z.object({ email: customerEmailField, password: z.string().min(1, 'Password is required.') });
+export const customerLoginSchema = z.object({
+  email: customerEmailField,
+  password: z.string().min(1, 'Password is required.'),
+  timezone: z.string().trim().max(60).optional(),
+  prefCurrency: z.string().trim().max(10).optional(),
+  loginCountry: z.string().trim().max(10).optional(),
+});
 
 const optStr = z.string().trim().max(200).optional();
 

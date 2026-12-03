@@ -528,6 +528,10 @@ model Customer {
   numberOfKids  String?
   education    String?
   monthlyIncome String?
+  timezone      String?
+  prefCurrency  String?
+  loginCountry  String?
+  lastLoginAt   DateTime?
   deletedAt    DateTime?
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
