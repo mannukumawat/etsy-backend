@@ -93,9 +93,9 @@ export async function approveExchange(id: string, input: ApproveExchangeInput, a
   // Check replacement stock
   const variant = await prisma.productVariant.findUnique({
     where: { id: row.replacement_variant_id },
-    select: { stock: true },
+    select: { product: { select: { stock: true } } },
   });
-  if (!variant || variant.stock < input.approvedQty) {
+  if (!variant || variant.product.stock < input.approvedQty) {
     throw conflict('Insufficient replacement stock to approve this exchange.');
   }
 
@@ -258,19 +258,19 @@ export async function shipExchange(id: string, input: ShipExchangeInput, actor: 
 
   const variant = await prisma.productVariant.findUnique({
     where: { id: row.replacement_variant_id },
-    select: { stock: true, sku: true, product: { select: { id: true, nameEn: true, nameHi: true } } },
+    select: { sku: true, product: { select: { id: true, stock: true, nameEn: true, nameHi: true } } },
   });
   if (!variant) throw conflict('The replacement variant no longer exists, so this exchange cannot be shipped.');
-  if (variant.stock < qty) {
-    throw conflict(`Only ${variant.stock} unit(s) of the replacement are in stock, but ${qty} were approved. Restock or reject the exchange first.`);
+  if (variant.product.stock < qty) {
+    throw conflict(`Only ${variant.product.stock} unit(s) of the replacement are in stock, but ${qty} were approved. Restock or reject the exchange first.`);
   }
 
   await prisma.$transaction(async (tx: any) => {
-    const before = variant.stock;
+    const before = variant.product.stock;
     const after = before - qty;
-    const deducted = await tx.productVariant.updateMany({
-      where: { id: row.replacement_variant_id, stock: { gte: qty } },
-      data: { stock: after },
+    const deducted = await tx.product.updateMany({
+      where: { id: variant.product.id, stock: { gte: qty } },
+      data: { stock: { decrement: qty } },
     });
     if (deducted.count === 0) throw conflict('Replacement stock changed while shipping. Refresh and try again.');
     await tx.inventoryAdjustment.create({
@@ -302,7 +302,7 @@ export async function shipExchange(id: string, input: ShipExchangeInput, actor: 
   });
   await addExchangeEvent(row.id, 'shipped', 'admin', `Replacement shipped via ${input.carrier} (${input.tracking}).`, actor.id);
   // M-I5: shipping the replacement can push it down through the low-stock threshold.
-  void emitLowStockIfCrossed(row.replacement_variant_id, variant.stock, variant.stock - qty);
+  void emitLowStockIfCrossed(row.replacement_variant_id, variant.product.stock, variant.product.stock - qty);
 
   return fetchExchangeWithEvents(row.id);
 }
@@ -338,17 +338,17 @@ async function restockOriginalVariant(
   if (!line) return { restocked: 0, skipped: true };
   const variant = await tx.productVariant.findUnique({
     where: { id: line.variantId },
-    select: { stock: true, product: { select: { id: true, nameEn: true, nameHi: true } } },
+    select: { product: { select: { id: true, stock: true, nameEn: true, nameHi: true } } },
   });
   if (!variant) return { restocked: 0, skipped: true };
 
-  const updated = await tx.productVariant.updateMany({
-    where: { id: line.variantId },
+  const updated = await tx.product.updateMany({
+    where: { id: variant.product.id },
     data: { stock: { increment: qty } },
   });
   if (updated.count === 0) return { restocked: 0, skipped: true };
-  const afterRow = await tx.productVariant.findUnique({ where: { id: line.variantId }, select: { stock: true } });
-  const after = afterRow?.stock ?? variant.stock + qty;
+  const afterRow = await tx.product.findUnique({ where: { id: variant.product.id }, select: { stock: true } });
+  const after = afterRow?.stock ?? variant.product.stock + qty;
   const before = after - qty;
   await tx.inventoryAdjustment.create({
     data: adjustmentData({

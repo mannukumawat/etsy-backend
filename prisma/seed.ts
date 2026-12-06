@@ -254,6 +254,8 @@ async function seedProduct(src: ProductSource) {
     const scalars = {
       slug: src.slug,
       status: 'active',
+      // Stock is one shared pool per product: seed it with the sum of the source variants.
+      stock: variantRows.reduce((sum, v) => sum + v.stock, 0),
       nameEn: name.en,
       nameHi: name.hi,
       shortDescriptionEn: src.shortDescription.en,

@@ -52,12 +52,12 @@ function buildProductListWhere(query: ProductListQuery, threshold: number): { sq
   else if (query.flag === 'bestseller') conds.push('isBestseller = 1');
   else if (query.flag === 'new') conds.push('isNew = 1');
   if (query.stock === 'out') {
-    conds.push(`EXISTS (SELECT 1 FROM product_variants v WHERE v.productId = products.id AND v.stock <= 0)`);
+    conds.push('stock <= 0');
   } else if (query.stock === 'low') {
-    conds.push(`EXISTS (SELECT 1 FROM product_variants v WHERE v.productId = products.id AND v.stock > 0 AND v.stock <= ?)`);
+    conds.push('stock > 0 AND stock <= ?');
     params.push(threshold);
   } else if (query.stock === 'in') {
-    conds.push(`NOT EXISTS (SELECT 1 FROM product_variants v WHERE v.productId = products.id AND v.stock <= ?)`);
+    conds.push('stock > ?');
     params.push(threshold);
   }
   return { sql: `WHERE ${conds.join(' AND ')}`, params };
@@ -67,7 +67,7 @@ function buildProductListWhere(query: ProductListQuery, threshold: number): { sq
 const PRODUCT_SORT_SQL: Record<string, string> = {
   name: 'nameEn',
   price: 'basePrice',
-  stock: '(SELECT COALESCE(SUM(stock), 0) FROM product_variants WHERE productId = products.id)',
+  stock: 'stock',
   updated: 'updatedAt',
   order: 'displayOrder',
 };
@@ -193,6 +193,7 @@ export async function duplicateProduct(id: string) {
     ...input,
     slug,
     status: 'draft',
+    stock: 0,
     name: { en: `${input.name.en} (copy)`, hi: input.name.hi },
     isFeatured: false,
     isBestseller: false,
@@ -202,7 +203,6 @@ export async function duplicateProduct(id: string) {
       ...v,
       id: `copy-${v.id}`,
       sku: uniqueSku(v.sku),
-      stock: 0,
       options: Object.fromEntries(Object.entries(v.options).map(([k, val]) => [`copy-${k}`, `copy-${val}`])),
     })),
     specs: input.specs.map((s) => ({ ...s, id: `copy-${s.id}` })),
@@ -351,10 +351,12 @@ async function saveProduct(existingId: string | null, input: ProductInput): Prom
     // A sale or restock between the editor loading the page and saving must never be
     // overwritten by the stale stock the form sends back — the mock already protects
     // this (admin productService.update); live mode now does too.
-    const currentStock = new Map<string, number>();
+    // Stock is one shared pool on the product. For an existing product the form value is applied
+    // only when it differs from the stored value, and the change is written to stock history.
+    let previousStock: number | null = null;
     if (existingId) {
-      const current = await tx.productVariant.findMany({ where: { productId: existingId }, select: { id: true, stock: true } });
-      for (const v of current) currentStock.set(v.id, v.stock);
+      const current = await tx.product.findUnique({ where: { id: existingId }, select: { stock: true } });
+      previousStock = current?.stock ?? 0;
     }
 
     if (existingId) {
@@ -365,7 +367,7 @@ async function saveProduct(existingId: string | null, input: ProductInput): Prom
       await tx.productVariant.deleteMany({ where: { productId: existingId } });
       await tx.productSpec.deleteMany({ where: { productId: existingId } });
     } else {
-      await tx.product.create({ data: { id, ...scalars } });
+      await tx.product.create({ data: { id, ...scalars, stock: input.stock } });
     }
 
     if (input.images.length) {
@@ -414,7 +416,6 @@ async function saveProduct(existingId: string | null, input: ProductInput): Prom
       // the form's initial stock — and that initial stock gets a history row (H2).
       const variantRows = input.variants.map((v, position) => {
         const finalId = v.id.startsWith(id) ? v.id : `${id}--${v.id}`;
-        const preservedStock = currentStock.get(finalId);
         return {
           id: finalId,
           productId: id,
@@ -422,35 +423,31 @@ async function saveProduct(existingId: string | null, input: ProductInput): Prom
           options: stringifyJson(remapVariantOptions(v.options)),
           price: v.price,
           salePrice: v.salePrice,
-          stock: preservedStock ?? v.stock,
           imageIds: stringifyJson(v.imageIds),
           isVisible: v.isVisible,
           position,
         };
       });
       await tx.productVariant.createMany({ data: variantRows });
-      const initialStock = variantRows.filter((r) => !currentStock.has(r.id) && r.stock > 0);
-      if (initialStock.length) {
-        await tx.inventoryAdjustment.createMany({
-          data: initialStock.map((r) => {
-            const raw = input.variants.find((v) => (v.id.startsWith(id) ? v.id : `${id}--${v.id}`) === r.id);
-            const label = input.options
-              .map((o) => o.values.find((val) => val.id === raw?.options[o.id])?.label.en)
-              .filter((x): x is string => !!x)
-              .join(' / ');
-            return adjustmentData({
-              productId: id,
-              variantId: r.id,
-              sku: r.sku,
-              productNameEn: input.name.en,
-              productNameHi: input.name.hi,
-              variantLabel: label,
-              before: 0,
-              after: r.stock,
-              reason: 'restock',
-              note: 'Initial stock for a new variant (product editor).',
-              actor: 'admin',
-            });
+
+      // Shared stock pool: write a history row whenever the editor changes it (or sets the first value).
+      const stockBefore = previousStock ?? 0;
+      if (input.stock !== stockBefore) {
+        if (existingId) await tx.product.update({ where: { id }, data: { stock: input.stock } });
+        const first = variantRows[0];
+        await tx.inventoryAdjustment.create({
+          data: adjustmentData({
+            productId: id,
+            variantId: first.id,
+            sku: first.sku,
+            productNameEn: input.name.en,
+            productNameHi: input.name.hi,
+            variantLabel: '',
+            before: stockBefore,
+            after: input.stock,
+            reason: existingId ? 'correction' : 'restock',
+            note: existingId ? 'Stock set in the product editor.' : 'Initial stock (product editor).',
+            actor: 'admin',
           }),
         });
       }

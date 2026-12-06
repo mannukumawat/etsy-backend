@@ -3,9 +3,9 @@ import { parseStringArray } from '../../shared/utils/json.js';
 import { L } from '../../shared/utils/localized.js';
 
 export function toInventoryRow(v: {
-  id: string; sku: string; stock: number;
+  id: string; sku: string;
   imageIds: string;
-  product: { id: string; nameEn: string; nameHi: string; categoryId: string | null; status: string; images: Array<{ mediaId: string }> };
+  product: { id: string; nameEn: string; nameHi: string; categoryId: string | null; status: string; stock: number; images: Array<{ mediaId: string }> };
   options: string;
 }, optionLabel: string | null, lastAdjustedAt: Date | null) {
   // L-I7: prefer the variant's own image, falling back to the product's first
@@ -20,7 +20,7 @@ export function toInventoryRow(v: {
     imageUrl: variantImageId ? mediaUrl(variantImageId) : v.product.images[0] ? mediaUrl(v.product.images[0].mediaId) : null,
     categoryId: v.product.categoryId,
     productStatus: v.product.status as 'draft' | 'active' | 'archived',
-    stock: v.stock,
+    stock: v.product.stock,
     lastAdjustedAt: lastAdjustedAt ? lastAdjustedAt.toISOString() : null,
   };
 }

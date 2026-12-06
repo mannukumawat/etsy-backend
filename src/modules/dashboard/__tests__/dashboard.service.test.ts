@@ -51,7 +51,7 @@ describe('getDashboardSummary (H13)', () => {
           { productId: 'p-plate', nameEn: 'Plate', nameHi: '', units: 4, revenueUsd: '80000' },
         ];
       }
-      if (sql.includes('FROM product_variants')) {
+      if (sql.includes('lowStockVariants')) {
         return [{ lowStockVariants: 2, outOfStockVariants: 1 }];
       }
       throw new Error(`unexpected SQL in dashboard test: ${sql.slice(0, 80)}`);

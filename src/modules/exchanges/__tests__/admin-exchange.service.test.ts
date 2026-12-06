@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => {
   process.env.DATABASE_URL ??= 'mysql://user:pass@localhost:3306/testdb';
   process.env.JWT_SECRET ??= 'test-only-jwt-secret-0123456789';
   const tx = {
+    product: { updateMany: vi.fn(async () => ({ count: 1 })), findUnique: vi.fn() },
     productVariant: { updateMany: vi.fn(async () => ({ count: 1 })) },
     inventoryAdjustment: { create: vi.fn() },
     exchangeRequest: { update: vi.fn(), updateMany: vi.fn(async () => ({ count: 1 })) },
@@ -91,14 +92,14 @@ beforeEach(() => {
   mocks.prisma.order.findUnique.mockResolvedValue(paidOrder);
   tx.exchangeRequest.updateMany.mockResolvedValue({ count: 1 });
   tx.productVariant.updateMany.mockResolvedValue({ count: 1 });
+  tx.product.updateMany.mockResolvedValue({ count: 1 });
 });
 
 describe('shipExchange (H4)', () => {
   it('rejects (does not clamp) when the replacement stock is short at ship time', async () => {
     prisma.productVariant.findUnique.mockResolvedValue({
-      stock: 2,
       sku: 'REPL-1',
-      product: { id: 'p-1', nameEn: 'Replacement', nameHi: '' },
+      product: { id: 'p-1', stock: 2, nameEn: 'Replacement', nameHi: '' },
     });
 
     await expect(shipExchange('ex-1', { carrier: 'DHL', tracking: 'TRK1' }, actor)).rejects.toMatchObject({
@@ -110,19 +111,20 @@ describe('shipExchange (H4)', () => {
 
   it('deducts exactly the approved qty in one transaction and records the actual delta', async () => {
     prisma.productVariant.findUnique.mockResolvedValue({
-      stock: 7,
       sku: 'REPL-1',
-      product: { id: 'p-1', nameEn: 'Replacement', nameHi: '' },
+      product: { id: 'p-1', stock: 7, nameEn: 'Replacement', nameHi: '' },
     });
 
     await shipExchange('ex-1', { carrier: 'DHL', tracking: 'TRK1' }, actor);
 
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
     // Conditional decrement: re-checked at ship time, never a blind read-then-write.
-    expect(tx.productVariant.updateMany).toHaveBeenCalledWith({
-      where: { id: 'v-repl', stock: { gte: 5 } },
-      data: { stock: 2 },
+    // Stock is one shared pool on the product, so the decrement targets the product row.
+    expect(tx.product.updateMany).toHaveBeenCalledWith({
+      where: { id: 'p-1', stock: { gte: 5 } },
+      data: { stock: { decrement: 5 } },
     });
+    expect(tx.productVariant.updateMany).not.toHaveBeenCalled();
     // The history row records the ACTUAL change (7 → 2, delta −5), not a clamped fiction.
     expect(tx.inventoryAdjustment.create).toHaveBeenCalledWith({
       data: expect.objectContaining({ before: 7, after: 2, delta: -5, reason: 'exchange_shipped' }),
@@ -136,9 +138,8 @@ describe('shipExchange (H4)', () => {
 
   it('uses no raw SQL anywhere in the ship path', async () => {
     prisma.productVariant.findUnique.mockResolvedValue({
-      stock: 7,
       sku: 'REPL-1',
-      product: { id: 'p-1', nameEn: 'Replacement', nameHi: '' },
+      product: { id: 'p-1', stock: 7, nameEn: 'Replacement', nameHi: '' },
     });
 
     await shipExchange('ex-1', { carrier: 'DHL', tracking: 'TRK1' }, actor);
@@ -150,9 +151,8 @@ describe('shipExchange (H4)', () => {
 
 describe('shipExchange price-difference settlement (H16)', () => {
   const variantInStock = {
-    stock: 7,
     sku: 'REPL-1',
-    product: { id: 'p-1', nameEn: 'Replacement', nameHi: '' },
+    product: { id: 'p-1', stock: 7, nameEn: 'Replacement', nameHi: '' },
   };
 
   it('blocks shipping while a positive price difference is still due', async () => {

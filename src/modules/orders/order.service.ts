@@ -226,12 +226,12 @@ async function restockOrderLines(
   const lines = await tx.orderLine.findMany({ where: { orderId: order.id } });
   const skippedSkus: string[] = [];
   for (const line of lines) {
-    const variant = await tx.productVariant.findUnique({ where: { id: line.variantId }, select: { stock: true, product: { select: { id: true, nameEn: true, nameHi: true } } } });
+    const variant = await tx.productVariant.findUnique({ where: { id: line.variantId }, select: { product: { select: { id: true, stock: true, nameEn: true, nameHi: true } } } });
     if (!variant) { skippedSkus.push(line.sku); continue; } // the variant may have since been rebuilt by a product edit; nothing to restock against
-    const updated = await tx.productVariant.updateMany({ where: { id: line.variantId }, data: { stock: { increment: line.quantity } } });
+    const updated = await tx.product.updateMany({ where: { id: variant.product.id }, data: { stock: { increment: line.quantity } } });
     if (updated.count === 0) { skippedSkus.push(line.sku); continue; }
-    const afterRow = await tx.productVariant.findUnique({ where: { id: line.variantId }, select: { stock: true } });
-    const after = afterRow?.stock ?? variant.stock + line.quantity;
+    const afterRow = await tx.product.findUnique({ where: { id: variant.product.id }, select: { stock: true } });
+    const after = afterRow?.stock ?? variant.product.stock + line.quantity;
     const before = after - line.quantity;
     await tx.inventoryAdjustment.create({
       data: {

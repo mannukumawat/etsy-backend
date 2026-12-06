@@ -6,7 +6,7 @@ import { toInventoryRow, toStockAdjustment } from './inventory.mapper.js';
 import { MAX_STOCK_PER_VARIANT, type InventoryAdjustInput } from './inventory.schema.js';
 import { emitLowStockIfCrossed } from './low-stock-alert.js';
 
-// Stock lives on ProductVariant.stock (the catalog milestone's column); this module adds an
+// Stock is ONE shared pool per product (Product.stock); every variant row of a product shows the same number; this module adds an
 // adjustment log (InventoryAdjustment) and the one operation that is allowed to change stock outside
 // a full product save: adjustStock, which uses a conditional update so concurrent adjustments can never
 // push stock negative, even under retries or simultaneous requests for the same variant.
@@ -17,7 +17,7 @@ const VARIANT_INCLUDE = {
   // (like the mock) instead of always using the product's first image.
   product: {
     select: {
-      id: true, nameEn: true, nameHi: true, categoryId: true, status: true,
+      id: true, nameEn: true, nameHi: true, categoryId: true, status: true, stock: true,
       images: { orderBy: { position: 'asc' as const }, take: 1, select: { mediaId: true } },
       options: { orderBy: { position: 'asc' as const }, include: { values: true } },
     },
@@ -67,16 +67,16 @@ export async function listInventory(query: InventoryListQuery) {
     query.stock === 'low' ? { stock: { gt: 0, lte: threshold } }
     : query.stock === 'out' ? { stock: { lte: 0 } }
     : query.stock === 'in' ? { stock: { gt: threshold } }
-    : {};
+    : null;
   // `q` matches SKU *or* product name (top-level OR, AND-ed with the other filters);
   // category/status constrain the product relation.
   const productWhere: Record<string, unknown> = {};
+  if (stockWhere) productWhere.stock = stockWhere.stock;
   if (query.category) productWhere.categoryId = query.category;
   if (query.status) productWhere.status = query.status;
   if (query.itemGroup) productWhere.itemGroupId = query.itemGroup;
   if (query.navLink) productWhere.navLinkId = query.navLink;
   const where = {
-    ...stockWhere,
     ...(Object.keys(productWhere).length ? { product: productWhere } : {}),
     ...(q ? { OR: [{ sku: { contains: q } }, { product: { nameSearch: { contains: q } } }] } : {}),
   };
@@ -86,7 +86,7 @@ export async function listInventory(query: InventoryListQuery) {
   const page = Math.min(Math.max(1, query.page), pageCount);
   const orderBy: Prisma.ProductVariantOrderByWithRelationInput[] =
     query.sort === 'sku' ? [{ sku: query.dir }]
-    : query.sort === 'stock' ? [{ stock: query.dir }, { sku: 'asc' }]
+    : query.sort === 'stock' ? [{ product: { stock: query.dir } }, { sku: 'asc' }]
     : [{ product: { nameEn: query.dir } }, { position: 'asc' }];
   const variants = await prisma.productVariant.findMany({
     where,
@@ -164,16 +164,16 @@ export async function adjustStock(input: InventoryAdjustInput, actor: string) {
   const variant = await prisma.productVariant.findUnique({ where: { id: input.variantId }, include: VARIANT_INCLUDE });
   if (!variant) throw notFound('Variant not found.');
 
-  const before = variant.stock;
+  const before = variant.product.stock;
   const after = input.mode === 'add' ? before + input.quantity : input.mode === 'remove' ? before - input.quantity : input.quantity;
   if (after < 0) throw badRequest('This would take stock below zero.', [{ path: 'quantity', message: 'Not enough stock to remove.' }]);
   if (after > MAX_STOCK_PER_VARIANT) throw badRequest(`Stock cannot exceed ${MAX_STOCK_PER_VARIANT.toLocaleString('en-US')}.`, [{ path: 'quantity', message: 'Too high.' }]);
   if (after === before) throw badRequest('This adjustment would not change stock.', [{ path: 'quantity', message: 'No change.' }]);
 
   const adjustment = await prisma.$transaction(async (tx) => {
-    // Conditional update: only succeeds if stock is still `before`, so a concurrent adjustment on
-    // the same variant cannot be silently overwritten by a stale read-then-write race.
-    const result = await tx.productVariant.updateMany({ where: { id: input.variantId, stock: before }, data: { stock: after } });
+    // Conditional update: only succeeds if the product's shared stock is still `before`, so a concurrent
+    // adjustment cannot be silently overwritten by a stale read-then-write race.
+    const result = await tx.product.updateMany({ where: { id: variant.product.id, stock: before }, data: { stock: after } });
     if (result.count === 0) throw conflict('Stock changed since this page loaded. Refresh and try again.');
     return tx.inventoryAdjustment.create({
       data: {

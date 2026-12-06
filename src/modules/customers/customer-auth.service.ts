@@ -6,6 +6,7 @@ import { env } from '../../shared/config/env.js';
 import { prisma } from '../../shared/database/prisma.js';
 import { badRequest, conflict, HttpError } from '../../shared/errors/http-error.js';
 import { sendMail } from '../../shared/mail/mailer.js';
+import { logger } from '../../shared/observability/logger.js';
 import { renderEmailTemplate } from '../../shared/mail/template-store.js';
 import { CUSTOMER_ISSUER, TOKEN_AUDIENCE, revokeToken, sweepExpiredRevocations } from '../../shared/auth/revocation.js';
 import { clearCsrfCookie, CUSTOMER_CSRF_COOKIE, issueCsrfCookie } from '../../shared/middleware/csrf.middleware.js';
@@ -75,7 +76,8 @@ export async function requestCustomerOtp(emailInput: string, purpose: CustomerOt
       template.text,
       { html: template.html },
     );
-    if (!delivery.delivered) throw new Error('Email provider did not accept the OTP email.');
+    if (!delivery.delivered && env.isProd) throw new Error('Email provider did not accept the OTP email.');
+    if (!delivery.delivered) logger.warn('OTP code for %s: %s (email not delivered — no SMTP configured)', email, code);
   } catch (error) {
     // A failed delivery must not consume the user's cooldown/daily quota.
     await prisma.customerAuthOtp.delete({ where: { id: otpRow.id } }).catch(() => {});

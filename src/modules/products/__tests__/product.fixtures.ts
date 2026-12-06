@@ -37,6 +37,7 @@ export function productRow(overrides: Partial<ProductRow> = {}): ProductRow {
     searchText: 'test mug test-mug mug test-mug-red test-mug-blue',
     basePrice: 1500,
     baseSalePrice: null,
+    stock: 5,
     materialsEn: '',
     materialsHi: '',
     careEn: '',
@@ -116,7 +117,8 @@ export function validProductBody(overrides: Record<string, unknown> = {}) {
     care: { en: '' },
     categoryId: 'ceramics',
     basePrice: 1500,
-    variants: [{ id: 'v1', sku: 'TEST-MUG-1', price: 1500, stock: 5 }],
+    stock: 5,
+    variants: [{ id: 'v1', sku: 'TEST-MUG-1', price: 1500 }],
     ...overrides,
   };
 }

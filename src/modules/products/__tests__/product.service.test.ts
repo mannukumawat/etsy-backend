@@ -7,13 +7,13 @@ const mocks = vi.hoisted(() => {
   process.env.DATABASE_URL ??= 'mysql://test:test@localhost:3306/test';
   process.env.JWT_SECRET ??= 'test-only-jwt-secret-0123456789';
   const tx = {
-    product: { create: vi.fn(), update: vi.fn(), deleteMany: vi.fn() },
+    product: { create: vi.fn(), update: vi.fn(), deleteMany: vi.fn(), findUnique: vi.fn() },
     productImage: { deleteMany: vi.fn(), createMany: vi.fn() },
     productOption: { deleteMany: vi.fn(), create: vi.fn() },
     productOptionValue: { deleteMany: vi.fn() },
     productVariant: { deleteMany: vi.fn(), createMany: vi.fn(), findMany: vi.fn() },
     productSpec: { deleteMany: vi.fn(), createMany: vi.fn() },
-    inventoryAdjustment: { createMany: vi.fn() },
+    inventoryAdjustment: { createMany: vi.fn(), create: vi.fn() },
   };
   return {
     tx,
@@ -52,6 +52,7 @@ describe('product write path: id remapping', () => {
     mocks.prisma.productVariant.findMany.mockResolvedValue([]);
     mocks.prisma.product.findUnique.mockResolvedValue(undefined);
     mocks.tx.productVariant.findMany.mockResolvedValue([]);
+    mocks.tx.product.findUnique.mockResolvedValue({ stock: 0 });
     mocks.prisma.product.findUniqueOrThrow.mockResolvedValue(productRow());
   });
 
@@ -95,8 +96,8 @@ describe('product write path: id remapping', () => {
     // A variant's option map must hold the SAME final ids that were just written for the option values.
     expect(mocks.tx.productVariant.createMany).toHaveBeenCalledWith({
       data: [
-        { id: 'p-mug--v-red', productId: 'p-mug', sku: 'MUG-RED', options: JSON.stringify({ 'p-mug__color': 'p-mug__color__red' }), price: 1500, salePrice: null, stock: 1, imageIds: '[]', isVisible: true, position: 0 },
-        { id: 'p-mug--v-blue', productId: 'p-mug', sku: 'MUG-BLUE', options: JSON.stringify({ 'p-mug__color': 'p-mug__color__blue' }), price: 1500, salePrice: null, stock: 2, imageIds: '[]', isVisible: true, position: 1 },
+        { id: 'p-mug--v-red', productId: 'p-mug', sku: 'MUG-RED', options: JSON.stringify({ 'p-mug__color': 'p-mug__color__red' }), price: 1500, salePrice: null, imageIds: '[]', isVisible: true, position: 0 },
+        { id: 'p-mug--v-blue', productId: 'p-mug', sku: 'MUG-BLUE', options: JSON.stringify({ 'p-mug__color': 'p-mug__color__blue' }), price: 1500, salePrice: null, imageIds: '[]', isVisible: true, position: 1 },
       ],
     });
     expect(mocks.tx.productSpec.createMany).toHaveBeenCalledWith({
@@ -189,63 +190,49 @@ describe('product write path: id remapping', () => {
 
     expect(mocks.tx.productOption.create.mock.calls.map((c) => c[0].data.id)).toEqual(['p-mug__color', 'p-bowl__color']);
   });
-  it('update: preserves CURRENT stock for existing variants and logs initial stock for new ones (H2/H3)', async () => {
-    mocks.prisma.product.findUnique.mockResolvedValue({ id: 'p-mug' });
-    // The variant was loaded with stock 1, then a sale dropped it to 0 before the save.
-    mocks.tx.productVariant.findMany.mockResolvedValue([{ id: 'p-mug--v-red', stock: 0 }]);
-
-    await updateProduct(
-      'p-mug',
-      parse({
-        slug: 'mug',
-        name: { en: 'Mug' },
-        shortDescription: { en: '' },
-        description: { en: '' },
-        materials: { en: '' },
-        care: { en: '' },
-        categoryId: 'ceramics',
-        basePrice: 1500,
-        options: [colorOption('color', 'red', 'blue')],
-        variants: [
-          { id: 'p-mug--v-red', sku: 'MUG-RED', options: { color: 'red' }, price: 1500, stock: 1 },
-          { id: 'v-blue', sku: 'MUG-BLUE', options: { color: 'blue' }, price: 1500, stock: 4 },
-        ],
-      }),
-    );
-
-    const variants = mocks.tx.productVariant.createMany.mock.calls[0][0].data as Array<{ id: string; stock: number }>;
-    // Stale form stock (1) must NOT resurrect the sold unit.
-    expect(variants.find((v) => v.id === 'p-mug--v-red')?.stock).toBe(0);
-    // The new variant takes the form's initial stock…
-    expect(variants.find((v) => v.id === 'p-mug--v-blue')?.stock).toBe(4);
-    // …and that initial stock gets a history row (before 0 → 4).
-    const adjustments = mocks.tx.inventoryAdjustment.createMany.mock.calls[0][0].data as Array<Record<string, unknown>>;
-    expect(adjustments).toHaveLength(1);
-    expect(adjustments[0]).toMatchObject({ variantId: 'p-mug--v-blue', before: 0, after: 4, delta: 4, reason: 'restock' });
+  const stockBody = (stock: number) => parse({
+    slug: 'mug', name: { en: 'Mug' }, shortDescription: { en: '' }, description: { en: '' }, materials: { en: '' }, care: { en: '' },
+    categoryId: 'ceramics', basePrice: 1500, stock,
+    options: [colorOption('color', 'red', 'blue')],
+    variants: [
+      { id: 'p-mug--v-red', sku: 'MUG-RED', options: { color: 'red' }, price: 1500 },
+      { id: 'v-blue', sku: 'MUG-BLUE', options: { color: 'blue' }, price: 1500 },
+    ],
   });
 
-  it('create: logs initial stock for new variants (H2)', async () => {
-    await createProduct(
-      parse({
-        slug: 'mug',
-        name: { en: 'Mug' },
-        shortDescription: { en: '' },
-        description: { en: '' },
-        materials: { en: '' },
-        care: { en: '' },
-        categoryId: 'ceramics',
-        basePrice: 1500,
-        options: [colorOption('color', 'red', 'blue')],
-        variants: [
-          { id: 'v-red', sku: 'MUG-RED', options: { color: 'red' }, price: 1500, stock: 3 },
-          { id: 'v-blue', sku: 'MUG-BLUE', options: { color: 'blue' }, price: 1500, stock: 0 },
-        ],
-      }),
-    );
+  it('update: writes the shared product stock and a history row when it changes', async () => {
+    mocks.prisma.product.findUnique.mockResolvedValue({ id: 'p-mug' });
+    mocks.tx.product.findUnique.mockResolvedValue({ stock: 10 });
 
-    const adjustments = mocks.tx.inventoryAdjustment.createMany.mock.calls[0][0].data as Array<Record<string, unknown>>;
-    expect(adjustments).toHaveLength(1);
-    expect(adjustments[0]).toMatchObject({ variantId: 'p-mug--v-red', before: 0, after: 3, delta: 3, reason: 'restock' });
+    await updateProduct('p-mug', stockBody(25));
+
+    expect(mocks.tx.product.update).toHaveBeenCalledWith({ where: { id: 'p-mug' }, data: { stock: 25 } });
+    const rows = mocks.tx.productVariant.createMany.mock.calls[0][0].data as Array<Record<string, unknown>>;
+    expect(rows.every((r) => !('stock' in r))).toBe(true);
+    expect(mocks.tx.inventoryAdjustment.create.mock.calls[0][0].data).toMatchObject({ productId: 'p-mug', before: 10, after: 25, delta: 15, reason: 'correction' });
+  });
+
+  it('update: unchanged stock writes no stock update and no history row', async () => {
+    mocks.prisma.product.findUnique.mockResolvedValue({ id: 'p-mug' });
+    mocks.tx.product.findUnique.mockResolvedValue({ stock: 7 });
+
+    await updateProduct('p-mug', stockBody(7));
+
+    expect(mocks.tx.product.update).toHaveBeenCalledTimes(1); // scalars only
+    expect(mocks.tx.inventoryAdjustment.create).not.toHaveBeenCalled();
+  });
+
+  it('create: stores the initial pool on the product and logs one history row', async () => {
+    await createProduct(stockBody(3));
+
+    expect(mocks.tx.product.create.mock.calls[0][0].data.stock).toBe(3);
+    expect(mocks.tx.inventoryAdjustment.create).toHaveBeenCalledTimes(1);
+    expect(mocks.tx.inventoryAdjustment.create.mock.calls[0][0].data).toMatchObject({ before: 0, after: 3, delta: 3, reason: 'restock' });
+  });
+
+  it('create: zero stock logs no history row', async () => {
+    await createProduct(stockBody(0));
+    expect(mocks.tx.inventoryAdjustment.create).not.toHaveBeenCalled();
   });
 });
 
@@ -257,6 +244,7 @@ describe('product write path: transaction shape', () => {
     mocks.prisma.productVariant.findMany.mockResolvedValue([]);
     mocks.prisma.product.findUnique.mockResolvedValue(undefined);
     mocks.tx.productVariant.findMany.mockResolvedValue([]);
+    mocks.tx.product.findUnique.mockResolvedValue({ stock: 0 });
     mocks.prisma.product.findUniqueOrThrow.mockResolvedValue(productRow());
   });
 

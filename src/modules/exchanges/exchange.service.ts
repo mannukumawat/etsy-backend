@@ -201,14 +201,14 @@ export async function requestExchange(customerId: string, input: CreateExchangeI
   // Load replacement variant to compute price difference
   const replacementVariant = await prisma.productVariant.findUnique({
     where: { id: input.replacementVariantId },
-    select: { price: true, salePrice: true, stock: true, productId: true },
+    select: { price: true, salePrice: true, productId: true, product: { select: { stock: true } } },
   });
   if (!replacementVariant) throw notFound('Replacement variant not found.');
   if (replacementVariant.productId !== line.productId) {
     throw badRequest('Replacement variant must be from the same product.');
   }
-  if (replacementVariant.stock < input.qty) {
-    throw conflict(`Insufficient stock for the selected replacement (${replacementVariant.stock} available).`);
+  if (replacementVariant.product.stock < input.qty) {
+    throw conflict(`Insufficient stock for the selected replacement (${replacementVariant.product.stock} available).`);
   }
 
   // Price difference from CONVERTED prices (H16): the replacement's USD-base price

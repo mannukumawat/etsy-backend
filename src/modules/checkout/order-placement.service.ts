@@ -215,9 +215,10 @@ export async function placeOrder(input: PlaceOrderInput, customerId: string | nu
     // for the stock-history row (H2) — `before` is then `after + quantity`, never a stale preview read.
     const decrements: Array<{ line: (typeof resolved)[number]; after: number }> = [];
     for (const line of resolved) {
-      const result = await tx.productVariant.updateMany({ where: { id: line.variantId, stock: { gte: line.quantity } }, data: { stock: { decrement: line.quantity } } });
+      // Stock is a shared pool on the product: every variant line draws from the same counter.
+      const result = await tx.product.updateMany({ where: { id: line.productId, stock: { gte: line.quantity } }, data: { stock: { decrement: line.quantity } } });
       if (result.count === 0) throw conflict('Some items in your cart no longer have enough stock. Please review your cart and try again.');
-      const afterRow = await tx.productVariant.findUnique({ where: { id: line.variantId }, select: { stock: true } });
+      const afterRow = await tx.product.findUnique({ where: { id: line.productId }, select: { stock: true } });
       if (!afterRow) throw conflict('Some items in your cart no longer have enough stock. Please review your cart and try again.');
       decrements.push({ line, after: afterRow.stock });
     }

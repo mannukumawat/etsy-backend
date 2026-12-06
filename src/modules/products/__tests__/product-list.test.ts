@@ -62,14 +62,14 @@ describe('listProducts (H16)', () => {
     expect(prisma.$queryRawUnsafe.mock.calls[1].slice(1)).toEqual(['active', 20, 20]);
   });
 
-  it('filters by worst-variant stock using the live threshold', async () => {
+  it('filters by the shared product stock using the live threshold', async () => {
     prisma.$queryRawUnsafe.mockResolvedValueOnce([{ total: 0 }]).mockResolvedValueOnce([]);
     prisma.product.findMany.mockResolvedValue([]);
 
     await listProducts({ q: '', status: '', category: '', stock: 'low', flag: '', sort: 'updated', dir: 'desc', itemGroup: '', page: 1, pageSize: 20 });
 
     const sql = String(prisma.$queryRawUnsafe.mock.calls[0][0]);
-    expect(sql).toContain('v.stock > 0 AND v.stock <= ?');
+    expect(sql).toContain('stock > 0 AND stock <= ?');
     expect(prisma.$queryRawUnsafe.mock.calls[0].slice(1)).toEqual([5]);
   });
 
@@ -136,8 +136,8 @@ describe('duplicateProduct (H17)', () => {
     expect(mocks.tx.product.create).toHaveBeenCalledWith({
       data: expect.objectContaining({ id: 'p-test-mug-copy', slug: 'test-mug-copy', status: 'draft', isFeatured: false }),
     });
-    const variants = mocks.tx.productVariant.createMany.mock.calls[0][0].data as Array<{ sku: string; stock: number }>;
-    expect(variants.every((v) => v.stock === 0)).toBe(true);
+    expect(mocks.tx.product.create.mock.calls[0][0].data.stock).toBe(0);
+    const variants = mocks.tx.productVariant.createMany.mock.calls[0][0].data as Array<{ sku: string }>;
     expect(variants.map((v) => v.sku)).toEqual(['TEST-MUG-RED-COPY', 'TEST-MUG-BLUE-COPY']);
     expect(copy.id).toBe('p-test-mug');
   });

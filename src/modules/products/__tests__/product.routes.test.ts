@@ -7,19 +7,20 @@ const mocks = vi.hoisted(() => {
   process.env.DATABASE_URL ??= 'mysql://test:test@localhost:3306/test';
   process.env.JWT_SECRET ??= 'test-only-jwt-secret-0123456789';
   const tx = {
-    product: { create: vi.fn(), update: vi.fn(), deleteMany: vi.fn() },
+    product: { create: vi.fn(), update: vi.fn(), deleteMany: vi.fn(), findUnique: vi.fn().mockResolvedValue({ stock: 0 }) },
     productImage: { deleteMany: vi.fn(), createMany: vi.fn() },
     productOption: { deleteMany: vi.fn(), create: vi.fn() },
     productOptionValue: { deleteMany: vi.fn() },
     productVariant: { deleteMany: vi.fn(), createMany: vi.fn(), findMany: vi.fn().mockResolvedValue([]) },
     productSpec: { deleteMany: vi.fn(), createMany: vi.fn() },
-    inventoryAdjustment: { createMany: vi.fn() },
+    inventoryAdjustment: { createMany: vi.fn(), create: vi.fn() },
     $executeRawUnsafe: vi.fn(),
   };
   return {
     tx,
     prisma: {
       owner: { findUnique: vi.fn() },
+      revokedSession: { findUnique: vi.fn().mockResolvedValue(null) },
       product: { findMany: vi.fn(), findUnique: vi.fn(), findUniqueOrThrow: vi.fn(), update: vi.fn() },
       category: { findUnique: vi.fn() },
       productVariant: { findMany: vi.fn() },
@@ -164,7 +165,7 @@ describe('admin products (/api/admin/products)', () => {
           'id', 'slug', 'status', 'name', 'shortDescription', 'description', 'categoryId', 'itemGroupId', 'navLinkId', 'tags',
           'basePrice', 'baseSalePrice', 'images', 'options', 'variants', 'weight', 'dimensions', 'specs', 'materials', 'care',
           'returnsAllowed', 'exchangeAllowed', 'returnDays', 'isFeatured', 'isBestseller', 'isNew', 'displayOrder', 'seo',
-          'createdAt', 'updatedAt',
+          'createdAt', 'updatedAt', 'stock', 'barcode', 'collectionId', 'costPrice',
         ].sort(),
       );
     });
@@ -201,7 +202,7 @@ describe('admin products (/api/admin/products)', () => {
         ],
         variants: [
           { id: 'p-test-mug--v-red', sku: 'TEST-MUG-RED', options: { 'p-test-mug__color': 'p-test-mug__color__red' }, price: 1500, salePrice: null, stock: 5, imageIds: ['m_1'] },
-          { id: 'p-test-mug--v-blue', sku: 'TEST-MUG-BLUE', options: { 'p-test-mug__color': 'p-test-mug__color__blue' }, price: 1500, salePrice: null, stock: 0, imageIds: [] },
+          { id: 'p-test-mug--v-blue', sku: 'TEST-MUG-BLUE', options: { 'p-test-mug__color': 'p-test-mug__color__blue' }, price: 1500, salePrice: null, stock: 5, imageIds: [] },
         ],
         weight: { value: null, unit: 'g' },
         dimensions: { length: null, width: null, height: null, unit: 'cm' },
@@ -253,6 +254,10 @@ describe('admin products (/api/admin/products)', () => {
           searchText: 'test mug test-mug test-mug-1',
           basePrice: 1500,
           baseSalePrice: null,
+          stock: 5,
+          barcode: null,
+          collectionId: null,
+          costPrice: null,
           materialsEn: '',
           materialsHi: '',
           careEn: '',
@@ -277,7 +282,7 @@ describe('admin products (/api/admin/products)', () => {
         },
       });
       expect(mocks.tx.productVariant.createMany).toHaveBeenCalledWith({
-        data: [{ id: 'p-test-mug--v1', productId: 'p-test-mug', sku: 'TEST-MUG-1', options: '{}', price: 1500, salePrice: null, stock: 5, imageIds: '[]', position: 0 }],
+        data: [{ id: 'p-test-mug--v1', productId: 'p-test-mug', sku: 'TEST-MUG-1', options: '{}', price: 1500, salePrice: null, imageIds: '[]', isVisible: true, position: 0 }],
       });
       expect(mocks.tx.product.update).not.toHaveBeenCalled();
       expect(mocks.tx.productImage.createMany).not.toHaveBeenCalled();

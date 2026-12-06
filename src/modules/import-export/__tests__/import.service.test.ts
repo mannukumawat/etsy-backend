@@ -20,6 +20,8 @@ const mocks = vi.hoisted(() => {
       currencyConfig: { findFirst: vi.fn() },
       category: { findMany: vi.fn() },
       product: { findMany: vi.fn(), count: vi.fn() },
+      itemGroup: { findMany: vi.fn().mockResolvedValue([]) },
+      navLink: { findMany: vi.fn().mockResolvedValue([]) },
       $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn(tx)),
     },
   };
@@ -67,7 +69,9 @@ describe('importProductsFromWorkbook (C2–C4)', () => {
     expect(created[0].status).toBe('draft');
     const variants = tx.productVariant.createMany.mock.calls[0][0].data as Array<Record<string, unknown>>;
     expect(variants.map((v) => v.price)).toEqual([4407, 16353]);
-    expect(variants.map((v) => v.stock)).toEqual([3, 2]);
+    // Stock is one shared pool per product, taken from the product's first row.
+    expect(created[0].stock).toBe(3);
+    expect(variants.every((v) => !('stock' in v))).toBe(true);
   });
 
   it('converts at the live rate: ₹15,739 at rate 84 is $187.37', async () => {

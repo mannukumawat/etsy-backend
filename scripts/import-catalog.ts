@@ -68,6 +68,8 @@ async function importProduct(
 
   const productData = {
     slug,
+    // Stock is one shared pool per product (first row's stock).
+    stock: Math.round(Number(variants[0]?.stock) || 0),
     status: 'active' as const,
     nameEn: productName,
     nameHi: '',

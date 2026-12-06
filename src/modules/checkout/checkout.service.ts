@@ -85,7 +85,7 @@ async function resolveLines(
     include: {
       product: {
         select: {
-          id: true, slug: true, nameEn: true, nameHi: true, categoryId: true, status: true,
+          id: true, slug: true, nameEn: true, nameHi: true, categoryId: true, status: true, stock: true,
           category: { select: { isActive: true } },
           images: { orderBy: { position: 'asc' }, take: 1, select: { mediaId: true } },
           options: { include: { values: true } },
@@ -99,15 +99,23 @@ async function resolveLines(
 
   // H5: availability subtracts unexpired stock holds (other shoppers mid-checkout),
   // in one indexed query — the variant's raw stock alone would oversell the last unit.
-  const reserved = await reservedQuantities(variantIds);
+  // Stock is one pool per product, so holds from EVERY variant of the product count against it.
+  const productIds = [...new Set(variants.map((v) => v.productId))];
+  const siblings = await prisma.productVariant.findMany({ where: { productId: { in: productIds } }, select: { id: true, productId: true } });
+  const reservedByVariant = await reservedQuantities(siblings.map((s) => s.id));
+  const reservedByProduct = new Map<string, number>();
+  for (const s of siblings) reservedByProduct.set(s.productId, (reservedByProduct.get(s.productId) ?? 0) + (reservedByVariant.get(s.id) ?? 0));
+  // Total requested per product across all its lines (two variants of one product share the pool).
+  const requestedByProduct = new Map<string, number>();
+  for (const l of lines) requestedByProduct.set(l.productId, (requestedByProduct.get(l.productId) ?? 0) + l.quantity);
 
   for (const line of lines) {
     const variant = variants.find((v) => v.id === line.variantId && v.productId === line.productId);
     if (!variant || variant.isVisible === false || variant.product.status !== 'active' || (variant.product.category && !variant.product.category.isActive)) {
       throw badRequest('One of the items in your cart is no longer available.', [{ path: 'lines', message: 'Unavailable.' }]);
     }
-    const available = availableAfterHolds(variant.stock, reserved.get(line.variantId) ?? 0);
-    if (available < line.quantity) {
+    const available = availableAfterHolds(variant.product.stock, reservedByProduct.get(line.productId) ?? 0);
+    if (available < (requestedByProduct.get(line.productId) ?? line.quantity)) {
       stockIssues.push({ productId: line.productId, variantId: line.variantId, requested: line.quantity, available });
     }
     const chosen = JSON.parse(variant.options || '{}') as Record<string, string>;

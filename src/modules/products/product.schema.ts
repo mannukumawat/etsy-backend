@@ -57,6 +57,8 @@ export const productInputSchema = z
       )
       .max(3, 'Use at most 3 options.')
       .default([]),
+    /** One shared stock pool for the whole product; every variant sells from it. */
+    stock: z.number().int('Whole numbers only.').min(0, 'Stock cannot be negative.').max(MAX_STOCK_PER_VARIANT).default(0),
     variants: z
       .array(
         z.object({
@@ -65,7 +67,6 @@ export const productInputSchema = z
           options: z.record(z.string()).default({}),
           price: money,
           salePrice: optionalMoney,
-          stock: z.number().int('Whole numbers only.').min(0, 'Stock cannot be negative.').max(MAX_STOCK_PER_VARIANT),
           imageIds: z.array(z.string()).default([]),
           isVisible: z.boolean().default(true),
         }),

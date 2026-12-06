@@ -293,15 +293,15 @@ export async function inspectReturn(id: string, input: InspectReturnInput, actor
       if (line) {
         const variant = await tx.productVariant.findUnique({
           where: { id: line.variantId },
-          select: { stock: true, product: { select: { id: true, nameEn: true, nameHi: true } } },
+          select: { product: { select: { id: true, stock: true, nameEn: true, nameHi: true } } },
         });
         if (variant) {
-          const updated = await tx.productVariant.updateMany({ where: { id: line.variantId }, data: { stock: { increment: input.acceptedQty } } });
+          const updated = await tx.product.updateMany({ where: { id: variant.product.id }, data: { stock: { increment: input.acceptedQty } } });
           if (updated.count === 0) {
             restockSkipped = true;
           } else {
-            const afterRow = await tx.productVariant.findUnique({ where: { id: line.variantId }, select: { stock: true } });
-            const after = afterRow?.stock ?? variant.stock + input.acceptedQty;
+            const afterRow = await tx.product.findUnique({ where: { id: variant.product.id }, select: { stock: true } });
+            const after = afterRow?.stock ?? variant.product.stock + input.acceptedQty;
             const before = after - input.acceptedQty;
             await tx.inventoryAdjustment.create({
               data: adjustmentData({

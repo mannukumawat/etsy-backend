@@ -372,6 +372,8 @@ export async function importProductsFromWorkbook(fileBuffer: Buffer): Promise<Im
     const productData: Record<string, unknown> = {
       slug,
       nameEn,
+      // Stock is one shared pool per product: taken from the first row of the product's group.
+      stock: firstRow.stock ?? DEFAULT_STOCK,
       nameSearch: nameEn.toLowerCase(),
       descriptionEn: firstRow.description,
       categoryId,
@@ -418,7 +420,6 @@ export async function importProductsFromWorkbook(fileBuffer: Buffer): Promise<Im
         sku: v.sku,
         options: JSON.stringify(v.options),
         price: v.price,
-        stock: v.stock,
         position: vi,
       });
     }

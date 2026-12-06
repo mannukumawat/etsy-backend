@@ -41,8 +41,8 @@ describe('listStorefrontProducts pagination', () => {
     mocks.prisma.product.findMany.mockImplementation((args: { skip?: number; take?: number }) =>
       rows().slice(args.skip ?? 0, (args.skip ?? 0) + (args.take ?? 200)),
     );
-    mocks.prisma.product.count.mockImplementation((args: { where?: { variants?: unknown } }) =>
-      Promise.resolve(args?.where?.variants ? 20 : 25),
+    mocks.prisma.product.count.mockImplementation((args: { where?: { stock?: unknown } }) =>
+      Promise.resolve(args?.where?.stock ? 20 : 25),
     );
     mocks.prisma.product.groupBy.mockResolvedValue([{ categoryId: 'ceramics', _count: { _all: 25 } }]);
     mocks.prisma.category.findMany.mockResolvedValue([{ id: 'ceramics', slug: 'ceramics' }]);

@@ -67,7 +67,7 @@ export async function listStorefrontProducts({ q, categories, ids, page, limit }
       take: limit,
     }),
     prisma.product.groupBy({ by: ['categoryId'], where: facetWhere, _count: { _all: true } }),
-    prisma.product.count({ where: { ...where, variants: { some: { stock: { gt: 0 } } } } }),
+    prisma.product.count({ where: { ...where, stock: { gt: 0 } } }),
   ]);
   const ratings = await ratingSummaries(rows.map((r: { id: string }) => r.id));
   // groupBy returns category ids; the storefront keys facet counts by slug.

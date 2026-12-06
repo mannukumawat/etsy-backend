@@ -94,7 +94,7 @@ beforeEach(() => {
   mocks.prisma.order.findFirst.mockResolvedValue(deliveredOrder);
   mocks.prisma.orderLine.findUnique.mockResolvedValue(line);
   mocks.prisma.product.findUnique.mockResolvedValue({ exchangeAllowed: true, returnDays: 30 });
-  mocks.prisma.productVariant.findUnique.mockResolvedValue({ price: 10000, salePrice: 12000, stock: 5, productId: 'p-1' });
+  mocks.prisma.productVariant.findUnique.mockResolvedValue({ price: 10000, salePrice: 12000, productId: 'p-1', product: { stock: 5 } });
   mocks.prisma.currencyConfig.findFirst.mockResolvedValue({ fractionDigits: 2, roundingIncrement: 100 });
   mocks.prisma.exchangeRequest.findUnique.mockResolvedValue(exchangeRow());
   mocks.prisma.exchangeRequest.findMany.mockResolvedValue([]);

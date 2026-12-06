@@ -47,6 +47,7 @@ export const PRODUCT_LIST_SELECT = {
   isBestseller: true,
   isNew: true,
   displayOrder: true,
+  stock: true,
   createdAt: true,
   category: { select: { slug: true } },
   images: { orderBy: { position: 'asc' }, take: 2, select: { mediaId: true, altEn: true, altHi: true } },
@@ -84,6 +85,8 @@ export function toAdminProduct(p: ProductRow) {
     tags: parseStringArray(p.tags),
     basePrice: p.basePrice,
     baseSalePrice: p.baseSalePrice,
+    /** Shared stock pool for the whole product (all variants draw from it). */
+    stock: p.stock,
     images: p.images.map((i) => ({ mediaId: i.mediaId, alt: L(i.altEn, i.altHi) })),
     options: p.options.map((o) => ({
       id: o.id,
@@ -97,7 +100,7 @@ export function toAdminProduct(p: ProductRow) {
       options: variantOptions(v.options),
       price: v.price,
       salePrice: v.salePrice,
-      stock: v.stock,
+      stock: p.stock,
       imageIds: parseStringArray(v.imageIds),
       isVisible: v.isVisible,
     })),
@@ -161,7 +164,7 @@ export function toStorefrontProduct(p: ProductRow, reviews: ReviewSummary = EMPT
       options: variantOptions(v.options),
       price: v.price,
       ...(v.salePrice != null ? { salePrice: v.salePrice } : {}),
-      stock: v.stock,
+      stock: p.stock,
       // Only send true variant-specific images. Repeating the full product gallery inside every
       // variant made catalogue responses several times larger; the client falls back to `images`.
       images: parseStringArray(v.imageIds).map(imageFor),
@@ -236,7 +239,7 @@ export function toStorefrontListRow(p: ProductListRow, reviews: ReviewSummary = 
       options: variantOptions(v.options),
       price: v.price,
       ...(v.salePrice != null ? { salePrice: v.salePrice } : {}),
-      stock: v.stock,
+      stock: p.stock,
       images: parseStringArray(v.imageIds).slice(0, 1).map(imageFor),
     })),
     materials: Lopt(p.materialsEn, p.materialsHi),

@@ -79,9 +79,9 @@ export async function getDashboardSummary({ from, to }: DashboardRange): Promise
   const lowStockThreshold = storeSettings?.lowStockThreshold ?? 5;
   const [stock] = await prisma.$queryRawUnsafe<Array<{ lowStockVariants: unknown; outOfStockVariants: unknown }>>(
     `SELECT
-       SUM(CASE WHEN v.stock > 0 AND v.stock <= ? THEN 1 ELSE 0 END) AS lowStockVariants,
-       SUM(CASE WHEN v.stock = 0 THEN 1 ELSE 0 END) AS outOfStockVariants
-     FROM product_variants v JOIN products p ON p.id = v.productId WHERE p.status <> 'archived'`,
+       SUM(CASE WHEN p.stock > 0 AND p.stock <= ? THEN 1 ELSE 0 END) AS lowStockVariants,
+       SUM(CASE WHEN p.stock = 0 THEN 1 ELSE 0 END) AS outOfStockVariants
+     FROM products p WHERE p.status <> 'archived'`,
     lowStockThreshold,
   );
   const lowStockVariants = num(stock?.lowStockVariants);

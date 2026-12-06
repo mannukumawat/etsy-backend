@@ -21,6 +21,8 @@ const mocks = vi.hoisted(() => {
       category: { findMany: vi.fn() },
       product: { findMany: vi.fn(), count: vi.fn() },
       media: { findMany: vi.fn() },
+      itemGroup: { findMany: vi.fn().mockResolvedValue([]) },
+      navLink: { findMany: vi.fn().mockResolvedValue([]) },
       $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn(tx)),
     },
   };
@@ -60,6 +62,7 @@ function exportedProduct() {
     dimWidth: 80,
     dimHeight: null,
     displayOrder: 10,
+    stock: 3,
     returnsAllowed: true,
     exchangeAllowed: true,
     returnDays: 30,
@@ -87,8 +90,8 @@ function exportedProduct() {
       },
     ],
     variants: [
-      { sku: 'RUG-RED-2X3', options: JSON.stringify({ 'opt-color': 'val-red', 'opt-size': 'val-2x3' }), price: 4407, stock: 3, position: 0 },
-      { sku: 'RUG-BLUE-4X6', options: JSON.stringify({ 'opt-color': 'val-blue', 'opt-size': 'val-4x6' }), price: 16353, stock: 2, position: 1 },
+      { sku: 'RUG-RED-2X3', options: JSON.stringify({ 'opt-color': 'val-red', 'opt-size': 'val-2x3' }), price: 4407, position: 0 },
+      { sku: 'RUG-BLUE-4X6', options: JSON.stringify({ 'opt-color': 'val-blue', 'opt-size': 'val-4x6' }), price: 16353, position: 1 },
     ],
     images: [{ mediaId: 'm_rug' }],
     specs: [{ labelEn: 'Weave', valueEn: 'Flatweave', position: 0 }],
@@ -113,6 +116,7 @@ describe('exportProductsWorkbook (H6)', () => {
     expect(rows[0].options).toBe('Colour: Red; Size: 2x3 Ft');
     expect(rows[1].options).toBe('Colour: Blue; Size: 4x6 Ft');
     expect(rows[0]).toMatchObject({ slug: 'kilim-rug', sku: 'RUG-RED-2X3', status: 'active', stock: 3 });
+    expect(rows[1].stock).toBe(3); // shared pool repeated on every row
     expect(rows[0].images).toBe('https://cdn.example/rug.jpg');
     expect(rows[0]).toMatchObject({
       tags: 'kilim, wool',
@@ -156,6 +160,7 @@ describe('exportProductsWorkbook (H6)', () => {
     expect(created[0].status).toBe('draft');
     const variants = tx.productVariant.createMany.mock.calls[0][0].data as Array<Record<string, unknown>>;
     expect(variants.map((v) => v.price)).toEqual([4407, 16353]);
-    expect(variants.map((v) => v.stock)).toEqual([3, 2]);
+    // Both exported rows carry the shared pool (3); the import takes it from the first row.
+    expect(created[0].stock).toBe(3);
   });
 });

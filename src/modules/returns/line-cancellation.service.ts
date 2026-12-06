@@ -70,13 +70,13 @@ async function restockLine(
 ): Promise<boolean> {
   const variant = await tx.productVariant.findUnique({
     where: { id: line.variant_id },
-    select: { stock: true, product: { select: { id: true, nameEn: true, nameHi: true } } },
+    select: { product: { select: { id: true, stock: true, nameEn: true, nameHi: true } } },
   });
   if (!variant) return true; // M-I3: the variant is gone — the caller records it on the timeline.
-  const updated = await tx.productVariant.updateMany({ where: { id: line.variant_id }, data: { stock: { increment: qty } } });
+  const updated = await tx.product.updateMany({ where: { id: variant.product.id }, data: { stock: { increment: qty } } });
   if (updated.count === 0) return true;
-  const afterRow = await tx.productVariant.findUnique({ where: { id: line.variant_id }, select: { stock: true } });
-  const after = afterRow?.stock ?? variant.stock + qty;
+  const afterRow = await tx.product.findUnique({ where: { id: variant.product.id }, select: { stock: true } });
+  const after = afterRow?.stock ?? variant.product.stock + qty;
   await tx.inventoryAdjustment.create({
     data: {
       productId: variant.product.id,

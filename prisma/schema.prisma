@@ -121,6 +121,8 @@ model Product {
   /// USD minor units.
   basePrice          Int
   baseSalePrice      Int?
+  /// Shared stock pool for the whole product: every variant draws from this one counter.
+  stock              Int      @default(0)
   materialsEn        String   @default("") @db.Text
   materialsHi        String   @default("") @db.Text
   careEn             String   @default("") @db.Text
@@ -221,6 +223,7 @@ model ProductVariant {
   /// USD minor units.
   price     Int
   salePrice Int?
+  /// DEPRECATED: unused since stock became a product-level pool (Product.stock). Kept only so old rows/migrations stay valid.
   stock     Int    @default(0)
   /// JSON array of media ids shown when this variant is selected.
   imageIds  String @default("[]") @db.Text
