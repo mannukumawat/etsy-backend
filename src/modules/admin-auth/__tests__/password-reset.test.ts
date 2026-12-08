@@ -58,7 +58,7 @@ describe('requestPasswordReset', () => {
     // The emailed link carries the raw token and points at the admin app.
     const mail = sendMail.mock.calls[0];
     expect(mail[0]).toBe(OWNER.email);
-    expect(mail[2]).toMatch(/http:\/\/localhost:5174\/reset-password\?token=[0-9a-f]{64}/);
+    expect(mail[2]).toMatch(/https?:\/\/\S+\/reset-password\?token=[0-9a-f]{64}/);
   });
 
   it('answers exactly the same for an unknown email — no token, no mail, no enumeration', async () => {

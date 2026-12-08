@@ -55,6 +55,7 @@ const paidOrder = {
   paymentReference: 'pay_test123',
   currency: 'INR',
   customerId: 'cust-1',
+  rateSnapshotJson: JSON.stringify({ rates: { INR: 84, USD: 1 } }),
 };
 
 const exchangeRow = (overrides: Record<string, unknown> = {}) => ({

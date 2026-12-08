@@ -1,3 +1,4 @@
+import { emitRestockIfBackInStock } from '../restock-requests/restock-request.service.js';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '../../shared/database/prisma.js';
 import { badRequest, conflict, notFound } from '../../shared/errors/http-error.js';
@@ -77,6 +78,7 @@ async function restockLine(
   if (updated.count === 0) return true;
   const afterRow = await tx.product.findUnique({ where: { id: variant.product.id }, select: { stock: true } });
   const after = afterRow?.stock ?? variant.product.stock + qty;
+  emitRestockIfBackInStock(variant.product.id, after - qty, after);
   await tx.inventoryAdjustment.create({
     data: {
       productId: variant.product.id,

@@ -61,6 +61,8 @@ model Media {
   categoryImages      Category[]         @relation("CategoryImage")
   categoryBanners     Category[]         @relation("CategoryBanner")
   productImages       ProductImage[]
+  productVideos       ProductVideo[]      @relation("ProductVideoMedia")
+  productVideoPosters ProductVideo[]      @relation("ProductVideoPoster")
   storeLogoFor        StoreSettings[]
   collectionHeroFor   Collection[]
   collectionCircleFor CollectionCircle[]
@@ -79,14 +81,21 @@ model Category {
   bannerId      String?
   displayOrder  Int      @default(0)
   isActive      Boolean  @default(true)
+  /// Parent category id. Null = top-level category. The tree is exactly 2 levels deep:
+  /// a sub-category cannot have children, and products live on leaf categories only.
+  parentId      String?
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 
-  image    Media?    @relation("CategoryImage", fields: [imageId], references: [id], onDelete: SetNull)
-  banner   Media?    @relation("CategoryBanner", fields: [bannerId], references: [id], onDelete: SetNull)
+  image    Media?     @relation("CategoryImage", fields: [imageId], references: [id], onDelete: SetNull)
+  banner   Media?     @relation("CategoryBanner", fields: [bannerId], references: [id], onDelete: SetNull)
+  parent   Category?  @relation("CategoryTree", fields: [parentId], references: [id], onDelete: Restrict)
+  children Category[] @relation("CategoryTree")
+  attributes CategoryAttribute[]
   products Product[]
 
   @@index([isActive, displayOrder])
+  @@index([parentId, displayOrder])
   @@map("categories")
 }
 
@@ -104,7 +113,6 @@ model Product {
   descriptionEn      String   @default("") @db.Text
   descriptionHi      String   @default("") @db.Text
   categoryId         String?
-  itemGroupId        String?
   navLinkId          String?
   /// Optional collection this product belongs to (M-P1). No storefront behaviour
   /// changes: collections render their own sections; this is the assignment.
@@ -123,13 +131,23 @@ model Product {
   baseSalePrice      Int?
   /// Shared stock pool for the whole product: every variant draws from this one counter.
   stock              Int      @default(0)
+  /// Opt-in: sold-out product page offers a 'notify me when it's back' form.
+  allowRestockRequests Boolean @default(false)
+  /// Opt-in: signed-in buyers can send a price offer on this product.
+  allowOffers        Boolean  @default(false)
   materialsEn        String   @default("") @db.Text
   materialsHi        String   @default("") @db.Text
   careEn             String   @default("") @db.Text
   careHi             String   @default("") @db.Text
-  returnsAllowed      Boolean  @default(true)
-  exchangeAllowed     Boolean  @default(true)
-  returnDays          Int      @default(30)
+  /// Returns/exchanges come from this policy (null = the default policy). Product DTOs still expose
+  /// returnsAllowed / exchangeAllowed / returnDays, derived from the policy.
+  returnPolicyId      String?
+  /// How long the item takes to prepare (null = the default processing profile).
+  processingProfileId String?
+  /// Delivery profile (zones + rates). Null = the default profile.
+  shippingProfileId   String?
+  /// When true the product's variants may carry per-region price overrides (VariantRegionPrice).
+  regionalPricingEnabled Boolean @default(false)
   weightValue        Float?
   weightUnit         String   @default("g")
   dimLength          Float?
@@ -148,19 +166,29 @@ model Product {
   updatedAt          DateTime @updatedAt
 
   category     Category?        @relation(fields: [categoryId], references: [id], onDelete: SetNull)
-  itemGroup    ItemGroup?       @relation(fields: [itemGroupId], references: [id], onDelete: SetNull)
   navLink      NavLink?         @relation(fields: [navLinkId], references: [id], onDelete: SetNull)
   collection   Collection?      @relation(fields: [collectionId], references: [id], onDelete: SetNull)
   images       ProductImage[]
+  videos       ProductVideo[]
   options      ProductOption[]
   variants     ProductVariant[]
   specs        ProductSpec[]
   wishlistedBy WishlistItem[]
   reviews      Review[]
+  saleLinks    SaleProduct[]
+  personalisations ProductPersonalisation[]
+  restockRequests RestockRequest[]
+  offers       Offer[]
+  attributeValues  ProductAttributeValue[]
+  returnPolicy      ReturnPolicy?       @relation(fields: [returnPolicyId], references: [id], onDelete: SetNull)
+  processingProfile ProcessingProfile?  @relation(fields: [processingProfileId], references: [id], onDelete: SetNull)
+  shippingProfile   ShippingProfile?    @relation(fields: [shippingProfileId], references: [id], onDelete: SetNull)
 
   @@index([status, displayOrder])
+  @@index([returnPolicyId])
+  @@index([processingProfileId])
+  @@index([shippingProfileId])
   @@index([categoryId])
-  @@index([itemGroupId])
   @@index([navLinkId])
   @@index([collectionId])
   @@fulltext([searchText])
@@ -168,6 +196,25 @@ model Product {
 }
 
 /// Ordered product gallery. `position` 0 is the primary image.
+/// A product video (max 2 per product). `position` is the slot in the COMBINED gallery order
+/// (photos + videos): photos keep their own ProductImage.position order and each video is inserted at
+/// index `position` of that list. `posterMediaId` is an optional still frame (an image Media row).
+model ProductVideo {
+  id            String  @id @default(cuid())
+  productId     String
+  mediaId       String
+  posterMediaId String?
+  position      Int
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  media   Media   @relation("ProductVideoMedia", fields: [mediaId], references: [id], onDelete: Restrict)
+  poster  Media?  @relation("ProductVideoPoster", fields: [posterMediaId], references: [id], onDelete: SetNull)
+
+  @@unique([productId, mediaId])
+  @@index([productId, position])
+  @@map("product_videos")
+}
+
 model ProductImage {
   id        String @id @default(cuid())
   productId String
@@ -232,6 +279,7 @@ model ProductVariant {
   position  Int    @default(0)
 
   product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  regionPrices VariantRegionPrice[]
 
   @@index([productId, position])
   @@map("product_variants")
@@ -317,10 +365,14 @@ model ShippingZone {
   expressMinDays  Int     @default(1)
   expressMaxDays  Int     @default(3)
   position        Int     @default(0)
+  /// The delivery profile this zone belongs to (every zone belongs to exactly one profile).
+  profileId       String  @default("default-shipping-profile")
 
   settings ShippingSettings @relation(fields: [settingsId], references: [id], onDelete: Cascade)
+  profile  ShippingProfile  @relation(fields: [profileId], references: [id], onDelete: Cascade)
 
   @@index([settingsId, position])
+  @@index([profileId, position])
   @@map("shipping_zones")
 }
 
@@ -545,6 +597,8 @@ model Customer {
   orders             Order[]
   reviews            Review[]
   fcmTokens          FcmToken[]
+  offers             Offer[]
+  restockRequests    RestockRequest[]
   notificationRecords NotificationRecord[]
   walletBalance      WalletBalance?
   walletTransactions WalletTransaction[]
@@ -669,6 +723,8 @@ model Order {
   shippingMethodLabel String
   shippingMinDays     Int
   shippingMaxDays     Int
+  /// Ship-by date: order time + the longest processing time among its lines (calendar days).
+  dispatchBy          DateTime?
   /// 'card' | 'upi' | 'wallet' (rows placed before Cash on Delivery was removed may still carry 'cod')
   paymentMethod       String
   /// 'unpaid' | 'paid' | 'failed' | 'partially_refunded' | 'refunded'
@@ -701,6 +757,7 @@ model Order {
   @@index([customerEmail])
   @@index([createdAt])
   @@index([fulfilmentStatus])
+  @@index([dispatchBy])
   @@index([razorpayOrderId])
   @@unique([paymentReference])
   @@map("orders")
@@ -737,9 +794,59 @@ model OrderLine {
   returnShippingFee Int       @default(0) @map("return_shipping_fee")
 
   order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  personalisations OrderLinePersonalisation[]
 
   @@index([orderId])
   @@map("order_lines")
+}
+
+/// A custom input field the buyer fills in before adding the product to the cart (Etsy "personalisation").
+/// At most 5 per product. `type` is 'text' (free text up to `maxLength`) or 'list' (pick one of `options`).
+model ProductPersonalisation {
+  id           String   @id
+  productId    String
+  position     Int      @default(0)
+  title        String   @db.VarChar(45)
+  /// 'text' | 'list'
+  type         String   @default("text") @db.VarChar(8)
+  required     Boolean  @default(false)
+  /// Maximum characters for a 'text' field.
+  maxLength    Int      @default(256)
+  instructions String   @default("") @db.VarChar(200)
+
+  product Product                @relation(fields: [productId], references: [id], onDelete: Cascade)
+  options PersonalisationOption[]
+
+  @@index([productId, position])
+  @@map("product_personalisations")
+}
+
+/// One choice of a 'list' personalisation field (at most 30 per field).
+model PersonalisationOption {
+  id                String @id
+  personalisationId String
+  label             String @db.VarChar(60)
+  position          Int    @default(0)
+
+  personalisation ProductPersonalisation @relation(fields: [personalisationId], references: [id], onDelete: Cascade)
+
+  @@index([personalisationId, position])
+  @@map("personalisation_options")
+}
+
+/// What the buyer entered for one personalisation field of an order line. The title is a snapshot and
+/// `personalisationId` is a plain reference (no FK): product edits replace the field rows, orders must keep reading.
+model OrderLinePersonalisation {
+  id                String @id @default(cuid())
+  orderLineId       String
+  personalisationId String @default("")
+  title             String @db.VarChar(45)
+  value             String @db.Text
+
+  orderLine OrderLine @relation(fields: [orderLineId], references: [id], onDelete: Cascade)
+
+  @@index([orderLineId])
+  @@map("order_line_personalisations")
 }
 
 model OrderEvent {
@@ -791,23 +898,6 @@ model NavLink {
   products  Product[]
 
   @@map("nav_links")
-}
-
-model ItemGroup {
-  id        String    @id @default(cuid())
-  nameEn    String
-  nameHi    String    @default("")
-  slug      String    @unique
-  position  Int       @default(100)
-  isActive  Boolean   @default(true)
-  imageId   String?
-  createdAt DateTime  @default(now())
-  updatedAt DateTime  @updatedAt
-
-  products  Product[]
-
-  @@index([isActive, position])
-  @@map("item_groups")
 }
 
 model Collection {
@@ -1319,4 +1409,218 @@ model RazorpayOrder {
 
   @@index([customerKey])
   @@map("razorpay_orders")
+}
+
+/// Automatic percentage-off sale (Etsy-style "Set up a sale"). Live when isActive and now is between
+/// startsAt and endsAt (computed at read time, no cron). One live sale per product at a time.
+model Sale {
+  id           String   @id @default(cuid())
+  /// Internal name (letters and numbers only), unique, never shown to buyers.
+  name         String   @unique @db.VarChar(60)
+  percentOff   Int
+  startsAt     DateTime
+  endsAt       DateTime
+  /// 'everywhere' or an upper-case ISO country code (applied by shipping country at checkout).
+  countryScope String   @default("everywhere") @db.VarChar(16)
+  terms        String   @default("") @db.Text
+  /// 'all' = whole shop, 'selected' = only the products in SaleProduct.
+  scope        String   @default("all") @db.VarChar(16)
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  products SaleProduct[]
+
+  @@index([isActive, startsAt, endsAt])
+  @@map("sales")
+}
+
+model SaleProduct {
+  saleId    String
+  productId String
+
+  sale    Sale    @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@id([saleId, productId])
+  @@index([productId])
+  @@map("sale_products")
+}
+
+/// Processing time preset ("Made to order 3-5 days"). Products reference one; none = the default profile.
+model ProcessingProfile {
+  id        String   @id @default(cuid())
+  name      String   @db.VarChar(80)
+  /// 'made_to_order' | 'ready_to_dispatch'
+  kind      String   @default("ready_to_dispatch") @db.VarChar(20)
+  minDays   Int      @default(1)
+  maxDays   Int      @default(2)
+  /// 'days' | 'weeks' (applies to minDays and maxDays)
+  unit      String   @default("days") @db.VarChar(8)
+  isDefault Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  products Product[]
+
+  @@map("processing_profiles")
+}
+
+/// Returns & exchanges policy preset. Products reference one; none = the default policy.
+model ReturnPolicy {
+  id               String   @id @default(cuid())
+  name             String   @db.VarChar(80)
+  returnsAccepted  Boolean  @default(true)
+  exchangesAccepted Boolean @default(true)
+  /// One of 7, 14, 30, 45, 60, 90 days after delivery.
+  windowDays       Int      @default(30)
+  isDefault        Boolean  @default(false)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  products Product[]
+
+  @@map("return_policies")
+}
+
+/// Structured, filterable product attribute (Shape, Pattern, Room ...). With no CategoryAttribute rows it applies to
+/// every category; with rows it applies to those categories and their sub-categories.
+model AttributeDef {
+  id        String  @id
+  key       String  @unique @db.VarChar(40)
+  nameEn    String  @db.VarChar(60)
+  /// 'single' | 'multi'
+  inputType String  @default("single") @db.VarChar(8)
+  /// Max values a product may pick (multi only; null = 1 for single).
+  maxSelect Int?
+  position  Int     @default(0)
+  isActive  Boolean @default(true)
+
+  values        AttributeValue[]
+  categories    CategoryAttribute[]
+  productValues ProductAttributeValue[]
+
+  @@index([isActive, position])
+  @@map("attribute_defs")
+}
+
+model AttributeValue {
+  id          String @id
+  attributeId String
+  labelEn     String @db.VarChar(60)
+  position    Int    @default(0)
+
+  attribute     AttributeDef            @relation(fields: [attributeId], references: [id], onDelete: Cascade)
+  productValues ProductAttributeValue[]
+
+  @@index([attributeId, position])
+  @@map("attribute_values")
+}
+
+model CategoryAttribute {
+  categoryId  String
+  attributeId String
+
+  category  Category     @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  attribute AttributeDef @relation(fields: [attributeId], references: [id], onDelete: Cascade)
+
+  @@id([categoryId, attributeId])
+  @@index([attributeId])
+  @@map("category_attributes")
+}
+
+model ProductAttributeValue {
+  productId   String
+  attributeId String
+  valueId     String
+
+  product   Product        @relation(fields: [productId], references: [id], onDelete: Cascade)
+  attribute AttributeDef   @relation(fields: [attributeId], references: [id], onDelete: Cascade)
+  value     AttributeValue @relation(fields: [valueId], references: [id], onDelete: Cascade)
+
+  @@id([productId, attributeId, valueId])
+  @@index([attributeId, valueId])
+  @@map("product_attribute_values")
+}
+
+/// "Notify me when it's back": one row per (product, email). notifiedAt is set when the alert mail was sent.
+model RestockRequest {
+  id         String    @id @default(cuid())
+  productId  String
+  email      String
+  customerId String?
+  createdAt  DateTime  @default(now())
+  notifiedAt DateTime?
+
+  product  Product   @relation(fields: [productId], references: [id], onDelete: Cascade)
+  customer Customer? @relation(fields: [customerId], references: [id], onDelete: SetNull)
+
+  @@unique([productId, email])
+  @@index([productId, notifiedAt])
+  @@map("restock_requests")
+}
+
+/// A buyer's price offer. Amounts are USD minor units PER UNIT. status: pending | countered | accepted |
+/// declined | withdrawn | used (expiry is derived from expiresAt at read time, see offers/offer.rules.ts).
+model Offer {
+  id            String    @id @default(cuid())
+  productId     String
+  /// Null = any variant of the product. Plain id (no FK): variants are rebuilt on product edits.
+  variantId     String?
+  customerId    String
+  quantity      Int       @default(1)
+  amount        Int
+  message       String    @default("") @db.VarChar(300)
+  status        String    @default("pending") @db.VarChar(20)
+  /// Owner's counter-offer per unit; the buyer accepts or ignores it.
+  counterAmount Int?
+  /// The price the buyer will pay once accepted (amount, or counterAmount after the buyer accepts it).
+  agreedAmount  Int?
+  expiresAt     DateTime
+  decidedAt     DateTime?
+  usedAt        DateTime?
+  orderId       String?
+  /// `<customerId>:<productId>` while the offer is open (pending | countered | accepted), NULL otherwise. The unique index
+  /// makes 'one open offer per customer per product' race-safe.
+  openKey       String?   @unique @db.VarChar(191)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  product  Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@index([customerId, status])
+  @@index([productId, status])
+  @@index([status, createdAt])
+  @@map("offers")
+}
+
+/// A named set of shipping zones/rates. Products without a profile use the default one, so single-profile
+/// stores behave exactly as before. A cart with lines from several profiles pays the SUM of each group's quote.
+model ShippingProfile {
+  id        String   @id @default(cuid())
+  name      String   @db.VarChar(80)
+  isDefault Boolean  @default(false)
+  position  Int      @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  zones    ShippingZone[]
+  products Product[]
+
+  @@map("shipping_profiles")
+}
+
+/// Per-region USD price override for one variant. regionKey = ISO-3166 alpha-2 country code or 'ROW' (rest of world).
+model VariantRegionPrice {
+  id        String @id @default(cuid())
+  variantId String
+  regionKey String @db.VarChar(3)
+  /// USD minor units.
+  price     Int
+
+  variant ProductVariant @relation(fields: [variantId], references: [id], onDelete: Cascade)
+
+  @@unique([variantId, regionKey])
+  @@map("variant_region_prices")
 }

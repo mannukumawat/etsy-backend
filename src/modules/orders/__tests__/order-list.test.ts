@@ -142,4 +142,41 @@ describe('listOrders (C6)', () => {
     expect(result).toMatchObject({ total: 0, page: 1, pageCount: 1, rows: [] });
     expect(prisma.order.findMany).not.toHaveBeenCalled();
   });
+
+  describe('dispatch-by filter', () => {
+    const countCall = () => prisma.$queryRawUnsafe.mock.calls[0];
+
+    it('overdue: only unshipped orders whose dispatch-by is already past, with a bound parameter', async () => {
+      mockList(1);
+      await listOrders({ ...baseQuery, dispatch: 'overdue' });
+      const sql = String(countCall()[0]);
+      expect(sql).toContain("fulfilmentStatus IN ('unfulfilled', 'processing')");
+      expect(sql).toContain('dispatchBy IS NOT NULL');
+      expect(sql).toContain('dispatchBy < ?');
+      const params = countCall().slice(1) as string[];
+      expect(params).toHaveLength(1);
+      expect(params[0]).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}$/);
+    });
+
+    it.each([
+      ['today', 1],
+      ['tomorrow', 1],
+      ['week', 7],
+    ])('%s: a half-open UTC window of the right length', async (dispatch, days) => {
+      mockList(1);
+      await listOrders({ ...baseQuery, dispatch });
+      expect(String(countCall()[0])).toContain('dispatchBy >= ? AND dispatchBy < ?');
+      const [from, to] = (countCall().slice(1) as string[]).map((v) => Date.parse(`${v.replace(' ', 'T')}Z`));
+      expect(to - from).toBe(days * 86_400_000);
+      expect(from % 86_400_000).toBe(0);
+    });
+
+    it('ignores an unknown filter value and sorts by dispatch-by with unset dates last', async () => {
+      mockList(1);
+      await listOrders({ ...baseQuery, dispatch: 'bogus; DROP TABLE orders', sort: 'dispatch', dir: 'asc' });
+      expect(String(countCall()[0])).not.toContain('dispatchBy');
+      const pageCall = prisma.$queryRawUnsafe.mock.calls.find((c) => String(c[0]).startsWith('SELECT id FROM orders'))!;
+      expect(String(pageCall[0])).toContain('ORDER BY (dispatchBy IS NULL), dispatchBy ASC');
+    });
+  });
 });

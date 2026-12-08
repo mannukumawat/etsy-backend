@@ -25,6 +25,7 @@ const mocks = vi.hoisted(() => {
       orderLine: { findUnique: vi.fn() },
       orderEvent: { findFirst: vi.fn(async () => null) },
       product: { findUnique: vi.fn() },
+      returnPolicy: { findFirst: vi.fn(async () => null) },
       returnRequest: { findUnique: vi.fn(), findMany: vi.fn(async () => []), create: vi.fn() },
       returnEvent: { findMany: vi.fn(async () => []), create: vi.fn() },
       refund: { findFirst: vi.fn(async () => null) },
@@ -107,7 +108,7 @@ beforeEach(() => {
   mocks.prisma.$transaction.mockImplementation(async (fn: (tx: unknown) => Promise<unknown>) => fn(mocks.tx));
   mocks.prisma.order.findFirst.mockResolvedValue(deliveredOrder);
   mocks.prisma.orderLine.findUnique.mockResolvedValue(line);
-  mocks.prisma.product.findUnique.mockResolvedValue({ returnsAllowed: true, returnDays: 30 });
+  mocks.prisma.product.findUnique.mockResolvedValue({ returnPolicy: { returnsAccepted: true, exchangesAccepted: true, windowDays: 30 } });
   mocks.prisma.returnRequest.findUnique.mockResolvedValue(returnRow());
   mocks.prisma.returnRequest.findMany.mockResolvedValue([]);
   mocks.prisma.customerBankAccount.findFirst.mockResolvedValue({ id: 'bac-1' });
@@ -170,6 +171,27 @@ describe('requestReturn transaction (H15)', () => {
 
     await expect(requestReturn('cust-1', input)).rejects.toMatchObject({ code: 'conflict' });
     expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  describe('eligibility comes from the product return policy', () => {
+    it('rejects a return when the policy does not accept returns', async () => {
+      mocks.prisma.product.findUnique.mockResolvedValue({ returnPolicy: { returnsAccepted: false, exchangesAccepted: true, windowDays: 30 } });
+      await expect(requestReturn('cust-1', input)).rejects.toMatchObject({ code: 'conflict', message: 'This product is not eligible for returns.' });
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it("uses the policy's window: a 7-day policy rejects a return 10 days after delivery", async () => {
+      mocks.prisma.product.findUnique.mockResolvedValue({ returnPolicy: { returnsAccepted: true, exchangesAccepted: true, windowDays: 7 } });
+      mocks.prisma.orderLine.findUnique.mockResolvedValue({ ...line, deliveredAt: new Date(Date.now() - 10 * 24 * 60 * 60 * 1000) });
+      await expect(requestReturn('cust-1', input)).rejects.toMatchObject({ code: 'conflict' });
+    });
+
+    it('a product without its own policy follows the default policy', async () => {
+      mocks.prisma.product.findUnique.mockResolvedValue({ returnPolicy: null });
+      mocks.prisma.returnPolicy.findFirst.mockResolvedValue({ returnsAccepted: false, exchangesAccepted: false, windowDays: 30 });
+      await expect(requestReturn('cust-1', input)).rejects.toMatchObject({ code: 'conflict', message: 'This product is not eligible for returns.' });
+      expect(mocks.prisma.returnPolicy.findFirst).toHaveBeenCalledWith({ where: { isDefault: true }, select: { returnsAccepted: true, exchangesAccepted: true, windowDays: true } });
+    });
   });
 
   it('rejects a return when every unit is already reserved for exchange', async () => {

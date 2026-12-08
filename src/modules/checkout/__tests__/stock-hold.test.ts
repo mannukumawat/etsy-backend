@@ -71,6 +71,13 @@ describe('reservedQuantities', () => {
     expect(where.expiresAt).toEqual({ gt: expect.any(Date) });
   });
 
+  it("F-3: excludes the paying checkout's own holds so they never block its own order", async () => {
+    stockHold.groupBy.mockResolvedValue([]);
+    await reservedQuantities(['v1'], undefined, 'order_ABC');
+    const where = stockHold.groupBy.mock.calls[0][0].where as Record<string, unknown>;
+    expect(where.NOT).toEqual({ razorpayOrderId: 'order_ABC' });
+  });
+
   it('returns an empty map without querying when there are no variants', async () => {
     expect(await reservedQuantities([])).toEqual(new Map());
     expect(stockHold.groupBy).not.toHaveBeenCalled();

@@ -31,12 +31,18 @@ import { orderTrackRouter } from './modules/orders/order.routes.js';
 import { collectionsRouter } from './modules/collections/admin-collection.routes.js';
 import { publicCollectionsRouter } from './modules/collections/collection.routes.js';
 import { couponsRouter } from './modules/coupons/coupon.routes.js';
+import { salesRouter } from './modules/sales/sale.routes.js';
+import { attributesRouter, publicAttributesRouter } from './modules/attributes/attribute.routes.js';
+import { processingProfilesRouter } from './modules/processing-profiles/processing-profile.routes.js';
+import { shippingProfilesRouter } from './modules/shipping-profiles/shipping-profile.routes.js';
+import { returnPoliciesRouter } from './modules/return-policies/return-policy.routes.js';
 import { navLinksRouter } from './modules/navigation/admin-nav.routes.js';
 import { publicNavLinksRouter } from './modules/navigation/nav.routes.js';
-import { itemGroupsRouter } from './modules/item-groups/admin-item-group.routes.js';
-import { publicItemGroupsRouter } from './modules/item-groups/item-group.routes.js';
 import { customerAuthRouter } from './modules/customers/customer-auth.routes.js';
 import { customerRouter } from './modules/customers/customer.routes.js';
+import { customerOffersRouter } from './modules/offers/customer-offer.routes.js';
+import { adminOffersRouter } from './modules/offers/admin-offer.routes.js';
+import { adminRestockRouter, publicRestockRouter } from './modules/restock-requests/restock-request.routes.js';
 import { inventoryRouter } from './modules/inventory/inventory.routes.js';
 import { adminMediaRouter } from './modules/media/admin-media.routes.js';
 import { mediaRouter } from './modules/media/media.routes.js';
@@ -145,7 +151,7 @@ export function createApp() {
     const cacheablePublicGet =
       req.method === 'GET' &&
       !req.path.startsWith('/api/settings/cron/') &&
-      /^\/api\/(products|categories|settings|content|help|i18n|nav-links|item-groups|collections)(\/|$)/.test(req.path);
+      /^\/api\/(products|categories|settings|content|help|i18n|nav-links|collections|attributes)(\/|$)/.test(req.path);
     // These responses are changed by Admin and there is no edge-purge integration.
     // A storefront refresh must therefore reach the current database state.
     if (cacheablePublicGet) res.set('Cache-Control', 'no-store');
@@ -200,12 +206,18 @@ export function createApp() {
   app.use('/api/admin/inventory', inventoryRouter);
   app.use('/api/admin/content', contentRouter);
   app.use('/api/admin/coupons', couponsRouter);
+  app.use('/api/admin/sales', salesRouter);
+  app.use('/api/admin/attributes', attributesRouter);
+  app.use('/api/admin/processing-profiles', processingProfilesRouter);
+  app.use('/api/admin/shipping-profiles', shippingProfilesRouter);
+  app.use('/api/admin/return-policies', returnPoliciesRouter);
   app.use('/api/admin/orders', adminOrdersRouter);
   app.use('/api/admin/payment-recoveries', paymentRecoveryRouter);
   app.use('/api/admin/customers', adminCustomersRouter);
+  app.use('/api/admin/offers', adminOffersRouter);
+  app.use('/api/admin/restock-requests', adminRestockRouter);
   app.use('/api/admin/dashboard', adminDashboardRouter);
   app.use('/api/admin/nav-links', navLinksRouter);
-  app.use('/api/admin/item-groups', itemGroupsRouter);
   app.use('/api/admin/collections', collectionsRouter);
   app.use('/api/admin/reviews', adminReviewsRouter);
   app.use('/api/admin/returns', adminReturnsRouter);
@@ -228,15 +240,17 @@ export function createApp() {
   app.use('/api/customer/bank-accounts', customerBankAccountsRouter);
   app.use('/api/customer/upi-ids', customerUpiRouter);
   app.use('/api/customer/orders', customerCancelRouter);
+  app.use('/api/customer/offers', customerOffersRouter);
   app.use('/api/customer', customerRouter);
   app.use('/api/checkout', checkoutRouter);
   app.use('/api/orders', orderTrackRouter);
   app.use('/api/i18n', uiI18nPublicRouter);
   app.use('/api/nav-links', publicNavLinksRouter);
-  app.use('/api/item-groups', publicItemGroupsRouter);
   app.use('/api/collections', publicCollectionsRouter);
   app.use('/api', publicReviewsRouter);
   app.use('/api', storefrontCategoryRouter);
+  app.use('/api/attributes', publicAttributesRouter);
+  app.use('/api', publicRestockRouter);
   app.use('/api', storefrontProductRouter);
   app.use('/api', contactRouter);
   app.use('/api', newsletterRouter);

@@ -52,11 +52,20 @@ export function toAdminSettings(s: {
   shipping: ShippingSettings & { zones: ShippingZone[] };
   tax: TaxSettings & { rules: TaxRule[] };
   currencies: CurrencySettings & { currencies: CurrencyConfig[] };
+  /** Delivery profiles (with usage counts); the editor loads each profile's zones from `shipping.profiles[].zones`. */
+  profiles?: Array<{ id: string; name: string; isDefault: boolean; zoneCount: number; regions: string; activeListings: number; productCount: number }>;
 }) {
   const { store, shipping, tax, currencies } = s;
+  const defaultProfileId = s.profiles?.find((p) => p.isDefault)?.id;
+  const zonesOf = (profileId: string | undefined) => shipping.zones.filter((z) => !profileId || z.profileId === profileId);
   return {
     store: toAdminStoreSettings(store),
-    shipping: { zones: shipping.zones.map(toAdminShippingZone), unsupportedMessage: { en: shipping.unsupportedMessageEn, hi: shipping.unsupportedMessageHi }, freeShippingThreshold: shipping.freeShippingThreshold ?? null, updatedAt: shipping.updatedAt.toISOString() },
+    shipping: {
+      // `zones` stays the DEFAULT profile's zones (older clients); `profiles` carries every profile with its own zones.
+      zones: zonesOf(defaultProfileId).map(toAdminShippingZone),
+      profiles: (s.profiles ?? []).map((p) => ({ ...p, zones: zonesOf(p.id).map(toAdminShippingZone) })),
+      unsupportedMessage: { en: shipping.unsupportedMessageEn, hi: shipping.unsupportedMessageHi }, freeShippingThreshold: shipping.freeShippingThreshold ?? null, updatedAt: shipping.updatedAt.toISOString(),
+    },
     tax: { pricesIncludeTax: tax.pricesIncludeTax, defaultRate: tax.defaultRate, rules: tax.rules.map(toAdminTaxRule), updatedAt: tax.updatedAt.toISOString() },
     currencies: { base: currencies.base, currencies: currencies.currencies.map(toAdminCurrencyConfig), ratesUpdatedAt: currencies.ratesUpdatedAt.toISOString(), autoSyncAt: currencies.autoSyncAt ? currencies.autoSyncAt.toISOString() : null, autoSyncError: currencies.autoSyncError, updatedAt: currencies.updatedAt.toISOString() },
   };
@@ -76,8 +85,12 @@ export function toPublicSettings(s: {
   stats?: { rating: number; reviewCount: number; salesCount: number } | null;
   languages?: Array<{ code: string; name: string }>;
   regions?: Array<{ code: string; name: string; languageCode: string; currency: string }>;
+  /** Delivery profiles (id + default flag): the storefront estimates each product with ITS profile's zones. */
+  shippingProfiles?: Array<{ id: string; isDefault: boolean }>;
 }) {
   const { store, currencies, shipping } = s;
+  const profiles = s.shippingProfiles ?? [];
+  const defaultProfileId = profiles.find((p) => p.isDefault)?.id;
   const languages = s.languages ?? [];
   const regions = s.regions ?? [];
   const location = store.contactAddress.trim();
@@ -108,7 +121,9 @@ export function toPublicSettings(s: {
     languages: languages.map((l) => ({ code: l.code, name: l.name })),
     regions: regions.map((r) => ({ code: r.code, name: r.name, languageCode: r.languageCode, currency: r.currency })),
     shipping: {
-      zones: shipping.zones.map(toAdminShippingZone),
+      // `zones` = the default profile's zones (what products without a profile use); `profiles` lists every profile's zones.
+      zones: shipping.zones.filter((z) => !defaultProfileId || z.profileId === defaultProfileId).map(toAdminShippingZone),
+      profiles: profiles.map((p) => ({ id: p.id, isDefault: p.isDefault, zones: shipping.zones.filter((z) => z.profileId === p.id).map(toAdminShippingZone) })),
       unsupportedMessage: { en: shipping.unsupportedMessageEn },
       // M-S2: USD minor units (null = no threshold); the storefront converts it like any price.
       freeShippingThreshold: shipping.freeShippingThreshold ?? null,

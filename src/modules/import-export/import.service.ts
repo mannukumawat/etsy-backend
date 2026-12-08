@@ -1,7 +1,11 @@
+import { matchValueLabel, validateProductAttributes } from '../attributes/attribute.rules.js';
+import { loadRuleDefsWithLabels } from '../attributes/attribute.service.js';
 import * as XLSX from 'xlsx';
 import { prisma } from '../../shared/database/prisma.js';
 import { badRequest } from '../../shared/errors/http-error.js';
 import { randomHexId } from '../../shared/utils/ids.js';
+import { defaultPolicyName } from '../return-policies/return-policy.service.js';
+import { nearestReturnWindow } from '../return-policies/return-policy.rules.js';
 import { buildProductSearchText } from '../products/product-search.js';
 import { productInputSchema } from '../products/product.schema.js';
 import {
@@ -38,7 +42,6 @@ interface ParsedRow {
   sizeLabel: string;
   sizePriceInr: number | null;
   // Extra fields (all optional — ignored when blank)
-  itemGroup: string;
   navLink: string;
   tags: string;
   status: string;
@@ -52,6 +55,8 @@ interface ParsedRow {
   returnsAllowed: boolean | null;
   exchangeAllowed: boolean | null;
   returnDays: number | null;
+  /** `attr_<key>` cells (attribute key -> raw comma-separated labels); blank cells are left out. */
+  attrCells: Record<string, string>;
 }
 
 const DEFAULT_STOCK = 10;
@@ -166,7 +171,6 @@ export async function importProductsFromWorkbook(fileBuffer: Buffer): Promise<Im
       stock: stockParsed.value,
       sizeLabel: cellString(row, 'size_label'),
       sizePriceInr: sizePriceParsed.value,
-      itemGroup: cellString(row, 'item_group'),
       navLink: cellString(row, 'nav_link'),
       tags: cellString(row, 'tags'),
       status: cellString(row, 'status'),
@@ -180,6 +184,12 @@ export async function importProductsFromWorkbook(fileBuffer: Buffer): Promise<Im
       returnsAllowed: yesNo('returns_allowed'),
       exchangeAllowed: yesNo('exchange_allowed'),
       returnDays,
+      attrCells: Object.fromEntries(
+        Object.keys(row)
+          .filter((k) => k.toLowerCase().startsWith('attr_'))
+          .map((k) => [k.slice(5).trim().toLowerCase(), cellString(row, k)] as const)
+          .filter(([, v]) => v !== ''),
+      ),
     });
   }
 
@@ -191,13 +201,27 @@ export async function importProductsFromWorkbook(fileBuffer: Buffer): Promise<Im
     grouped.get(key)!.push(r);
   }
 
-  const [existingCategories, existingProducts, existingItemGroups, existingNavLinks] = await Promise.all([
-    prisma.category.findMany({ select: { id: true, slug: true, nameEn: true, isActive: true } }),
+  const [existingCategories, existingProducts, existingNavLinks, existingPolicies] = await Promise.all([
+    prisma.category.findMany({ select: { id: true, slug: true, nameEn: true, isActive: true, parentId: true } }),
     prisma.product.findMany({ select: { id: true, slug: true, status: true } }),
-    prisma.itemGroup.findMany({ select: { id: true, nameEn: true } }),
     prisma.navLink.findMany({ select: { id: true, labelEn: true } }),
+    prisma.returnPolicy.findMany({ select: { id: true, returnsAccepted: true, exchangesAccepted: true, windowDays: true, isDefault: true } }),
   ]);
-  const itemGroupIdByName = new Map(existingItemGroups.map((g) => [g.nameEn.toLowerCase(), g.id]));
+  // Return policy cells (returns_allowed / exchange_allowed / return_days) pick or create a matching policy.
+  const policyList = [...existingPolicies];
+  const newPolicyRows: Array<{ id: string; name: string; returnsAccepted: boolean; exchangesAccepted: boolean; windowDays: number }> = [];
+  const policyIdFor = (returns: boolean | null, exchange: boolean | null, days: number | null): string => {
+    const base = policyList.find((p) => p.isDefault) ?? { returnsAccepted: true, exchangesAccepted: true, windowDays: 30 };
+    const r = returns ?? base.returnsAccepted;
+    const e = exchange ?? base.exchangesAccepted;
+    const d = days === null ? base.windowDays : nearestReturnWindow(days);
+    const found = policyList.find((p) => p.returnsAccepted === r && p.exchangesAccepted === e && p.windowDays === d);
+    if (found) return found.id;
+    const row = { id: randomHexId(12), name: defaultPolicyName({ returnsAccepted: r, exchangesAccepted: e, windowDays: d }), returnsAccepted: r, exchangesAccepted: e, windowDays: d };
+    newPolicyRows.push(row);
+    policyList.push({ ...row, isDefault: false });
+    return row.id;
+  };
   const navLinkIdByLabel = new Map(existingNavLinks.map((n) => [n.labelEn.toLowerCase(), n.id]));
   const categoryBySlug = new Map(existingCategories.map((c) => [c.slug, c]));
   const productBySlug = new Map(existingProducts.map((p) => [p.slug, p]));
@@ -205,12 +229,14 @@ export async function importProductsFromWorkbook(fileBuffer: Buffer): Promise<Im
   let displayOrder = await prisma.product.count();
 
   // Planned writes, built only for groups that pass every check.
-  const newCategoryRows: Array<{ id: string; slug: string; nameEn: string; displayOrder: number }> = [];
-  const categoryIdByName = new Map<string, string>();
-  for (const c of existingCategories) categoryIdByName.set(c.nameEn.toLowerCase(), c.id);
+  const newCategoryRows: Array<{ id: string; slug: string; nameEn: string; displayOrder: number; parentId: string | null }> = [];
   let categoryOrder = existingCategories.length;
   const productCreates: Record<string, unknown>[] = [];
   const productUpdates: Array<{ id: string; data: Record<string, unknown> }> = [];
+  // Attribute columns (`attr_<key>`): loaded only when the file has any, matched by label (case-insensitive).
+  const attributeDefs = parsed.some((r) => Object.keys(r.attrCells).length) ? await loadRuleDefsWithLabels() : [];
+  const categoryParent = new Map(existingCategories.map((c) => [c.id, c.parentId] as const));
+  const attributeWrites: Array<{ productId: string; map: Record<string, string[]> }> = [];
   const optionRows: Record<string, unknown>[] = [];
   const optionValueRows: Record<string, unknown>[] = [];
   const variantRows: Record<string, unknown>[] = [];
@@ -242,35 +268,45 @@ export async function importProductsFromWorkbook(fileBuffer: Buffer): Promise<Im
     plannedSlugs.add(slug);
 
     // Optional FK lookups: item_group and nav_link by name (case-insensitive).
-    const itemGroupId = firstRow.itemGroup ? (itemGroupIdByName.get(firstRow.itemGroup.toLowerCase()) ?? null) : null;
     const navLinkId = firstRow.navLink ? (navLinkIdByLabel.get(firstRow.navLink.toLowerCase()) ?? null) : null;
 
     // Tags: comma-separated string → JSON array; fall back to [categoryName].
     const tagList = firstRow.tags
       ? firstRow.tags.split(',').map((t) => t.trim()).filter(Boolean)
-      : firstRow.category ? [firstRow.category] : [];
+      : firstRow.category ? [firstRow.category.split('>').pop()!.trim()] : [];
 
     // Category: optional — blank = no category (null). If provided, must exist-and-active or is auto-created.
-    const catName = firstRow.category;
+    // The cell may be "Rugs" (top-level) or "Rugs > Runner" (sub-category); the product lives on the LAST part.
+    const catParts = firstRow.category.split('>').map((part) => part.trim()).filter(Boolean);
     let categoryId: string | null = null;
-    if (catName) {
-      const catSlug = slugify(catName);
-      const category = categoryBySlug.get(catSlug);
-      if (category && !category.isActive) {
-        errors.push({ row: firstRow.excelRow, field: 'category', message: `Category '${catName}' is not active.` });
+    if (catParts.length > 2) {
+      errors.push({ row: firstRow.excelRow, field: 'category', message: `Category '${firstRow.category}' is too deep. Use "Category" or "Category > Sub-category".` });
+      skipped++;
+      continue;
+    }
+    if (catParts.length) {
+      let parentId: string | null = null;
+      let inactiveName: string | null = null;
+      for (const [depth, partName] of catParts.entries()) {
+        // Sub-category slugs are prefixed with the parent slug so "Runner" can exist under two parents.
+        const partSlug = depth === 0 ? slugify(partName) : `${categoryBySlug.get(slugify(catParts[0]))?.slug ?? slugify(catParts[0])}-${slugify(partName)}`;
+        const found = categoryBySlug.get(partSlug);
+        if (found && !found.isActive) { inactiveName = partName; break; }
+        if (found) {
+          parentId = found.id;
+        } else {
+          const newId = randomHexId(12);
+          newCategoryRows.push({ id: newId, slug: partSlug, nameEn: partName, displayOrder: categoryOrder++, parentId });
+          categoryBySlug.set(partSlug, { id: newId, slug: partSlug, nameEn: partName, isActive: true, parentId });
+          parentId = newId;
+        }
+      }
+      if (inactiveName) {
+        errors.push({ row: firstRow.excelRow, field: 'category', message: `Category '${inactiveName}' is not active.` });
         skipped++;
         continue;
       }
-      if (category) {
-        categoryId = category.id;
-      } else if (categoryIdByName.has(catName.toLowerCase())) {
-        categoryId = categoryIdByName.get(catName.toLowerCase())!;
-      } else {
-        categoryId = randomHexId(12);
-        newCategoryRows.push({ id: categoryId, slug: catSlug, nameEn: catName, displayOrder: categoryOrder++ });
-        categoryIdByName.set(catName.toLowerCase(), categoryId);
-        categoryBySlug.set(catSlug, { id: categoryId, slug: catSlug, nameEn: catName, isActive: true });
-      }
+      categoryId = parentId;
     }
 
     // Prices: INR rupees → USD minor units at the configured rate.
@@ -292,6 +328,29 @@ export async function importProductsFromWorkbook(fileBuffer: Buffer): Promise<Im
 
     const existing = productBySlug.get(slug);
     const productId = existing?.id ?? `pi-${randomHexId(12)}`;
+
+    // Attribute cells: a bad label or an attribute that does not apply is reported on its row, the product still imports.
+    if (Object.keys(firstRow.attrCells).length) {
+      const chain = categoryId ? [categoryId, ...(categoryParent.get(categoryId) ? [categoryParent.get(categoryId)!] : [])] : [];
+      const wanted: Record<string, string[]> = {};
+      for (const [attrKey, text] of Object.entries(firstRow.attrCells)) {
+        const def = attributeDefs.find((d) => d.key === attrKey);
+        if (!def || !def.isActive) {
+          errors.push({ row: firstRow.excelRow, field: `attr_${attrKey}`, message: `Unknown attribute '${attrKey}'.` });
+          continue;
+        }
+        const ids: string[] = [];
+        for (const label of text.split(/[,;]/).map((t) => t.trim()).filter(Boolean)) {
+          const id = matchValueLabel(def, label);
+          if (!id) errors.push({ row: firstRow.excelRow, field: `attr_${attrKey}`, message: `'${label}' is not a value of ${def.name}.` });
+          else if (!ids.includes(id)) ids.push(id);
+        }
+        if (ids.length) wanted[def.id] = ids;
+      }
+      const { clean, issues } = validateProductAttributes(wanted, attributeDefs, chain);
+      for (const issue of issues) errors.push({ row: firstRow.excelRow, field: 'attributes', message: issue.message });
+      if (Object.keys(clean).length) attributeWrites.push({ productId, map: clean });
+    }
     const isUpdate = Boolean(existing);
 
     // Build options/variants from the size rows.
@@ -381,7 +440,6 @@ export async function importProductsFromWorkbook(fileBuffer: Buffer): Promise<Im
       searchText: buildProductSearchText([nameEn, slug, ...tagList, variants.map((v) => v.sku).join(' ')]),
       basePrice,
       baseSalePrice,
-      ...(itemGroupId !== null ? { itemGroupId } : {}),
       ...(navLinkId !== null ? { navLinkId } : {}),
       ...(firstRow.seoTitle ? { seoTitleEn: firstRow.seoTitle } : {}),
       ...(firstRow.seoDescription ? { seoDescriptionEn: firstRow.seoDescription } : {}),
@@ -390,9 +448,9 @@ export async function importProductsFromWorkbook(fileBuffer: Buffer): Promise<Im
       isFeatured: firstRow.isFeatured,
       isBestseller: firstRow.isBestseller,
       isNew: firstRow.isNew,
-      ...(firstRow.returnsAllowed !== null ? { returnsAllowed: firstRow.returnsAllowed } : {}),
-      ...(firstRow.exchangeAllowed !== null ? { exchangeAllowed: firstRow.exchangeAllowed } : {}),
-      ...(firstRow.returnDays !== null ? { returnDays: firstRow.returnDays } : {}),
+      ...(firstRow.returnsAllowed !== null || firstRow.exchangeAllowed !== null || firstRow.returnDays !== null
+        ? { returnPolicyId: policyIdFor(firstRow.returnsAllowed, firstRow.exchangeAllowed, firstRow.returnDays) }
+        : {}),
     };
     if (isUpdate) {
       // On update: apply file status if provided, else keep existing.
@@ -433,13 +491,14 @@ export async function importProductsFromWorkbook(fileBuffer: Buffer): Promise<Im
 
   // --- Phase 3: one transaction for every write. Any failure rolls the whole import back. ---
   // Nothing valid to write (every group was skipped) → no transaction at all.
-  if (productCreates.length || productUpdates.length || newCategoryRows.length) {
+  if (productCreates.length || productUpdates.length || newCategoryRows.length || newPolicyRows.length) {
     await prisma.$transaction(async (tx) => {
+    for (const row of newPolicyRows) await tx.returnPolicy.create({ data: row });
     for (const c of newCategoryRows) {
       await tx.category.upsert({
         where: { slug: c.slug },
         update: {},
-        create: { id: c.id, slug: c.slug, nameEn: c.nameEn, displayOrder: c.displayOrder, isActive: true },
+        create: { id: c.id, slug: c.slug, nameEn: c.nameEn, displayOrder: c.displayOrder, isActive: true, parentId: c.parentId },
       });
     }
     for (const u of productUpdates) {
@@ -454,6 +513,12 @@ export async function importProductsFromWorkbook(fileBuffer: Buffer): Promise<Im
     }
     if (optionRows.length) {
       await tx.productOption.createMany({ data: optionRows as never[] });
+    }
+    for (const w of attributeWrites) {
+      await tx.productAttributeValue.deleteMany({ where: { productId: w.productId } });
+      await tx.productAttributeValue.createMany({
+        data: Object.entries(w.map).flatMap(([attributeId, valueIds]) => valueIds.map((valueId) => ({ productId: w.productId, attributeId, valueId }))),
+      });
     }
     for (let i = 0; i < optionValueRows.length; i += 500) {
       await tx.productOptionValue.createMany({ data: optionValueRows.slice(i, i + 500) as never[] });

@@ -213,7 +213,8 @@ describe('issueOrderRefund — manual + store credit', () => {
       'owner@test.example',
     );
     expect(refund.status).toBe('completed');
-    expect(mocks.creditWallet).toHaveBeenCalledWith('cust_1', 4000, 'refund', expect.stringContaining('refund:order:'), expect.anything());
+    // The wallet is kept in USD cents: 4000 INR at currencyRate 84 -> round(4000 / 84) = 48.
+    expect(mocks.creditWallet).toHaveBeenCalledWith('cust_1', 48, 'refund', expect.stringContaining('refund:order:'), expect.objectContaining({ orderId: 'ord_1', tx }));
     expect(tx.order.updateMany).toHaveBeenCalled();
   });
 

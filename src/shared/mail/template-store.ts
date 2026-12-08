@@ -18,6 +18,16 @@ export const EMAIL_TEMPLATE_DEFINITIONS = {
     description: 'Sent when an admin replies to a storefront contact message.',
     placeholders: ['name', 'reply', 'subject', 'reference', 'originalMessage'],
   },
+  restock_alert: {
+    label: 'Back in stock alert',
+    description: 'Sent to shoppers who asked to be notified when a sold-out product is available again.',
+    placeholders: ['productName', 'productUrl'],
+  },
+  offer_decision: {
+    label: 'Offer decision',
+    description: 'Sent when the store owner accepts, declines or counters a buyer offer.',
+    placeholders: ['name', 'productName', 'offerAmount', 'message', 'details', 'offersUrl'],
+  },
 } as const;
 
 export type EmailTemplateKey = keyof typeof EMAIL_TEMPLATE_DEFINITIONS;

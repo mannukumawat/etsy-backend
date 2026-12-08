@@ -9,10 +9,12 @@ const mocks = vi.hoisted(() => {
   const tx = {
     product: { create: vi.fn(), update: vi.fn(), deleteMany: vi.fn() },
     productImage: { deleteMany: vi.fn(), createMany: vi.fn() },
+    productVideo: { deleteMany: vi.fn(), createMany: vi.fn() },
     productOption: { deleteMany: vi.fn(), create: vi.fn() },
     productOptionValue: { deleteMany: vi.fn() },
     productVariant: { deleteMany: vi.fn(), createMany: vi.fn(), findMany: vi.fn() },
     productSpec: { deleteMany: vi.fn(), createMany: vi.fn() },
+    productAttributeValue: { deleteMany: vi.fn(), createMany: vi.fn() },
     inventoryAdjustment: { createMany: vi.fn() },
   };
   return {
@@ -47,7 +49,7 @@ describe('listProducts (H16)', () => {
       .mockResolvedValueOnce([{ id: 'p-test-mug' }]);
     prisma.product.findMany.mockResolvedValue([productRow()]);
 
-    const result = await listProducts({ q: '', status: 'active', category: '', stock: '', flag: '', sort: 'updated', dir: 'desc', itemGroup: '', page: 2, pageSize: 20 });
+    const result = await listProducts({ q: '', status: 'active', category: '', stock: '', flag: '', sort: 'updated', dir: 'desc', page: 2, pageSize: 20 });
 
     expect(result.total).toBe(42);
     expect(result.page).toBe(2);
@@ -66,7 +68,7 @@ describe('listProducts (H16)', () => {
     prisma.$queryRawUnsafe.mockResolvedValueOnce([{ total: 0 }]).mockResolvedValueOnce([]);
     prisma.product.findMany.mockResolvedValue([]);
 
-    await listProducts({ q: '', status: '', category: '', stock: 'low', flag: '', sort: 'updated', dir: 'desc', itemGroup: '', page: 1, pageSize: 20 });
+    await listProducts({ q: '', status: '', category: '', stock: 'low', flag: '', sort: 'updated', dir: 'desc', page: 1, pageSize: 20 });
 
     const sql = String(prisma.$queryRawUnsafe.mock.calls[0][0]);
     expect(sql).toContain('stock > 0 AND stock <= ?');
@@ -77,7 +79,7 @@ describe('listProducts (H16)', () => {
     prisma.$queryRawUnsafe.mockResolvedValueOnce([{ total: 1 }]).mockResolvedValueOnce([{ id: 'p-test-mug' }]);
     prisma.product.findMany.mockResolvedValue([productRow()]);
 
-    await listProducts({ q: 'kilim', status: '', category: '', stock: '', flag: '', sort: 'updated', dir: 'desc', itemGroup: '', page: 1, pageSize: 20 });
+    await listProducts({ q: 'kilim', status: '', category: '', stock: '', flag: '', sort: 'updated', dir: 'desc', page: 1, pageSize: 20 });
 
     const sql = String(prisma.$queryRawUnsafe.mock.calls[0][0]);
     expect(sql).toContain('MATCH(searchText) AGAINST(? IN BOOLEAN MODE)');
@@ -89,7 +91,7 @@ describe('listProducts (H16)', () => {
     prisma.$queryRawUnsafe.mockResolvedValueOnce([{ total: 1 }]).mockResolvedValueOnce([{ id: 'p-test-mug' }]);
     prisma.product.findMany.mockResolvedValue([productRow()]);
 
-    await listProducts({ q: 'rug', status: '', category: '', stock: '', flag: '', sort: 'updated', dir: 'desc', itemGroup: '', page: 1, pageSize: 20 });
+    await listProducts({ q: 'rug', status: '', category: '', stock: '', flag: '', sort: 'updated', dir: 'desc', page: 1, pageSize: 20 });
 
     const sql = String(prisma.$queryRawUnsafe.mock.calls[0][0]);
     expect(sql).toContain('searchText LIKE ?');

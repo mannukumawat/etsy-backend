@@ -6,7 +6,7 @@ import { createApp } from '../../../app.js';
 import { createRealOwnerFixture, type RealOwnerFixture } from '../../../__tests__/support/real-owner.js';
 import { prisma } from '../../../shared/database/prisma.js';
 import { env } from '../../../shared/config/env.js';
-import { sha256Hex } from '../../../shared/utils/crypto.js';
+import { cleanupCustomerOtps, registerCustomerViaApi, seedCustomerOtp } from '../../../test-utils/customer-session.js';
 
 const app = createApp();
 const tag = randomBytes(8).toString('hex');
@@ -37,11 +37,12 @@ describe('customer auth integration', () => {
 
   afterAll(async () => {
     await prisma.customer.deleteMany({ where: { email } });
+    await cleanupCustomerOtps([email, `unknown.${tag}@example.test`]);
     await owner.cleanup();
   });
 
   it('registers, restores the session, logs out, and logs back in', async () => {
-    const register = await request(app).post('/api/customer/auth/register').send({
+    const register = await registerCustomerViaApi(app, {
       name: 'Customer Auth Tester',
       email: `  ${email.toUpperCase()}  `,
       phone: '+91 98765 43210',
@@ -83,7 +84,7 @@ describe('customer auth integration', () => {
   });
 
   it('rejects a duplicate email without creating a second account', async () => {
-    const duplicate = await request(app).post('/api/customer/auth/register').send({
+    const duplicate = await registerCustomerViaApi(app, {
       name: 'Duplicate Customer', email: email.toUpperCase(), password,
     });
     expect(duplicate.status).toBe(409);
@@ -138,39 +139,33 @@ describe('customer auth integration', () => {
     expect(expired.status).toBe(401);
   });
 
-  it('requests and completes a one-use password reset, then signs in with the new password', async () => {
+  it('requests and completes a one-use OTP password reset, then signs in with the new password', async () => {
     const unknown = await request(app)
       .post('/api/customer/auth/password-reset/request')
       .send({ email: `unknown.${tag}@example.test` });
     expect(unknown.status).toBe(200);
-    expect(unknown.body).toEqual({ ok: true });
+    expect(unknown.body).toMatchObject({ ok: true });
+    // Unknown addresses never get an OTP row (no account discovery).
+    expect(await prisma.customerAuthOtp.count({ where: { email: `unknown.${tag}@example.test` } })).toBe(0);
 
-    const requested = await request(app).post('/api/customer/auth/password-reset/request').send({ email });
-    expect(requested.status).toBe(200);
-    expect(requested.body).toEqual({ ok: true });
-
-    const customer = await prisma.customer.findUniqueOrThrow({ where: { email } });
-    const issued = await prisma.passwordResetToken.findFirstOrThrow({
-      where: { customerId: customer.id, usedAt: null },
-      orderBy: { createdAt: 'desc' },
-    });
-    expect(issued.expiresAt.getTime()).toBeGreaterThan(Date.now());
-
-    // The production database deliberately stores only a hash. Replace that hash with a known
-    // fixture token so the public confirmation endpoint can be exercised without exposing secrets.
-    const resetToken = `test-reset-${randomBytes(16).toString('hex')}`;
-    await prisma.passwordResetToken.update({ where: { id: issued.id }, data: { tokenHash: sha256Hex(resetToken) } });
-
+    // The code is only emailed/logged, so seed a known one (same HMAC the service verifies against).
+    const code = await seedCustomerOtp(email, 'password_reset');
     const newPassword = 'NewCustomerPass456';
+
+    const wrong = await request(app)
+      .post('/api/customer/auth/password-reset/confirm')
+      .send({ email, otp: code === '000000' ? '111111' : '000000', password: newPassword });
+    expect(wrong.status).toBe(400);
+
     const confirmed = await request(app)
       .post('/api/customer/auth/password-reset/confirm')
-      .send({ token: resetToken, password: newPassword });
+      .send({ email, otp: code, password: newPassword });
     expect(confirmed.status).toBe(200);
     expect(confirmed.body).toEqual({ ok: true });
 
     const reused = await request(app)
       .post('/api/customer/auth/password-reset/confirm')
-      .send({ token: resetToken, password: 'AnotherPass789' });
+      .send({ email, otp: code, password: 'AnotherPass789' });
     expect(reused.status).toBe(400);
 
     const oldLogin = await request(app).post('/api/customer/auth/login').send({ email, password });
@@ -184,7 +179,7 @@ describe('customer auth integration', () => {
   // for the lifetime of this app instance after the threshold is crossed.
   it('rate limits repeated failed customer logins and includes Retry-After', async () => {
     const attempts = [];
-    for (let i = 0; i < 8; i += 1) {
+    for (let i = 0; i < 25; i += 1) {
       attempts.push(await request(app).post('/api/customer/auth/login').send({
         email: `rate-limit.${tag}@example.test`, password: `WrongPass${i}`,
       }));

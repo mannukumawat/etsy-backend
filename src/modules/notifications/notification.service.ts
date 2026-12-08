@@ -301,6 +301,34 @@ export async function handleNotificationEvent(event: NotificationEvent): Promise
       break;
     }
 
+    // Phase 7a: a buyer sent an offer (owner inbox) / the owner answered it (customer inbox).
+    case 'offer.received': {
+      await createRecord({
+        kind: 'owner',
+        recipientId: 'owner',
+        customerId: null,
+        event: event.type,
+        title: `New offer: ${event.productName}`,
+        body: `${event.customerName} offered $${(event.amountMinor / 100).toFixed(2)} for ${event.productName}.`,
+        link: '/offers',
+      });
+      break;
+    }
+
+    case 'offer.decided': {
+      const verb = event.decision === 'accepted' ? 'accepted' : event.decision === 'declined' ? 'declined' : 'countered';
+      await createRecord({
+        kind: 'customer',
+        recipientId: event.customerId,
+        customerId: event.customerId,
+        event: event.type,
+        title: `Offer ${verb}`,
+        body: `Your offer for ${event.productName} was ${verb}.`,
+        link: '/account/offers',
+      });
+      break;
+    }
+
     default:
       break;
   }

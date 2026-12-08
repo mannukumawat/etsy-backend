@@ -3,7 +3,7 @@ import { L, Lopt } from '../../shared/utils/localized.js';
 import type { OrderRefundView } from './refund.service.js';
 
 export const ORDER_INCLUDE = {
-  lines: true,
+  lines: { include: { personalisations: { orderBy: { id: 'asc' as const } } } },
   events: { orderBy: { at: 'asc' as const } },
   notes: { orderBy: { at: 'asc' as const } },
 } satisfies Prisma.OrderInclude;
@@ -44,6 +44,7 @@ export function toAdminOrder(o: OrderRow, extras?: LineExtras, refunds?: OrderRe
       unitPrice: l.unitPrice,
       quantity: l.quantity,
       lineTotal: l.lineTotal,
+      personalisation: (l.personalisations ?? []).map((x) => ({ title: x.title, value: x.value })),
       cancelledQty: extras?.get(l.id)?.cancelledQty ?? 0,
       returnedQty: extras?.get(l.id)?.returnedQty ?? 0,
     })),
@@ -57,6 +58,8 @@ export function toAdminOrder(o: OrderRow, extras?: LineExtras, refunds?: OrderRe
     total: o.total,
     refundedTotal: o.refundedTotal,
     shippingMethod: { id: o.shippingMethodId as 'standard' | 'express', label: o.shippingMethodLabel, minDays: o.shippingMinDays, maxDays: o.shippingMaxDays },
+    /** Ship-by date (ISO) from the lines' processing profiles; null for orders placed before it existed. */
+    dispatchBy: o.dispatchBy ? o.dispatchBy.toISOString() : null,
     // NOTE: rows placed before Cash on Delivery was removed may still carry paymentMethod 'cod' in
     // the database. The stored value passes through here unchanged (this cast is compile-time only)
     // and fulfilment never branches on payment method, so those legacy orders stay readable and
@@ -125,6 +128,8 @@ export function toStorefrontOrder(o: OrderRow, extras?: LineExtras) {
       unitPrice: l.unitPrice,
       quantity: l.quantity,
       lineTotal: l.lineTotal,
+      // `id` = the product field id, so "buy again" can pre-fill the same field.
+      personalisation: (l.personalisations ?? []).map((x) => ({ id: x.personalisationId, title: x.title, value: x.value })),
       cancelledQty: extras?.get(l.id)?.cancelledQty ?? 0,
       returnedQty: extras?.get(l.id)?.returnedQty ?? 0,
       returnRef: extras?.get(l.id)?.returnRef ?? null,

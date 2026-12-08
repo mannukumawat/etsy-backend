@@ -16,8 +16,6 @@ export interface ProductListQuery {
   /** 'name' | 'price' | 'stock' | 'updated' | 'order'. */
   sort: string;
   dir: 'asc' | 'desc';
-  /** Item-group id (the admin deep-links with the id, not the slug). */
-  itemGroup: string;
   /** Nav-link id. */
   navLink: string;
   /** 1-based page; the route clamps it to >= 1. */
@@ -31,6 +29,10 @@ export interface StorefrontProductQuery {
   q: string;
   categories: string[];
   ids: string[];
+  /** `{ attributeId: valueId[] }` from the `attr` query param (AND across attributes, OR within one). */
+  attrFilters?: Record<string, string[]>;
+  /** Buyer country (ISO-2) from the `country` query param: picks regional list prices. */
+  country?: string | null;
   /** 1-based page; the route clamps it to >= 1. */
   page: number;
   /** Page size; the route clamps it to 1..200. */

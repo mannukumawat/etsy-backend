@@ -2,6 +2,21 @@ import { prisma } from '../../shared/database/prisma.js';
 import { badRequest, conflict, notFound } from '../../shared/errors/http-error.js';
 import { randomHexId } from '../../shared/utils/ids.js';
 import { convertFromBase, type CurrencyConfigLike } from '../../shared/utils/currency.js';
+import { effectiveUnitPrice } from '../sales/sale.pricing.js';
+import { regionalListPrice } from '../pricing/regional-price.js';
+
+/** The shipping country (ISO-2) stored on an order's address snapshot, or null. */
+function orderCountry(shippingAddressJson: string | null | undefined): string | null {
+  try {
+    const country = (JSON.parse(shippingAddressJson ?? '{}') as { country?: unknown }).country;
+    return typeof country === 'string' ? country : null;
+  } catch {
+    return null;
+  }
+}
+import { loadSaleResolver } from '../sales/sale.service.js';
+import { loadDefaultPolicyInfo } from '../return-policies/return-policy.service.js';
+import { policyFlags } from '../return-policies/return-policy.rules.js';
 import { fetchExchangeWithEvents, toExchangeRequestRow } from './exchange.repository.js';
 import { assertWithinDeliveryWindow, findDeliveredEventAt, resolveDeliveryWindow } from '../returns/return.service.js';
 import type { CreateExchangeInput } from './exchange.schema.js';
@@ -162,14 +177,15 @@ export async function requestExchange(customerId: string, input: CreateExchangeI
     ? line.unitPrice + Math.round(sourceExchange.priceDifference / currentQuantity)
     : line.unitPrice;
 
-  // Exchange window: line override, else the product's returnDays, else the 7-day
+  // Exchange window: line override, else the product's return-policy window, else the 7-day
   // default — measured from the line's deliveredAt, falling back to the order's
   // delivered event. Never order.updatedAt (M4).
   const product = await prisma.product.findUnique({
     where: { id: line.productId },
-    select: { exchangeAllowed: true, returnDays: true },
+    select: { returnPolicy: { select: { returnsAccepted: true, exchangesAccepted: true, windowDays: true } } },
   });
-  if (product && !product.exchangeAllowed) {
+  const policy = product ? policyFlags(product.returnPolicy ?? (await loadDefaultPolicyInfo())) : null;
+  if (policy && !policy.exchangeAllowed) {
     throw conflict('This product is not eligible for exchanges.');
   }
   const deliveredEventAt = isReplacementExchange
@@ -179,7 +195,7 @@ export async function requestExchange(customerId: string, input: CreateExchangeI
     deliveredAt: isReplacementExchange ? sourceExchange!.deliveredAt : line.deliveredAt,
     deliveredEventAt,
     lineWindowDays: line.returnWindowDays,
-    productReturnDays: product?.returnDays ?? null,
+    productReturnDays: policy?.returnDays ?? null,
   });
   assertWithinDeliveryWindow(window, 'exchange');
 
@@ -201,7 +217,7 @@ export async function requestExchange(customerId: string, input: CreateExchangeI
   // Load replacement variant to compute price difference
   const replacementVariant = await prisma.productVariant.findUnique({
     where: { id: input.replacementVariantId },
-    select: { price: true, salePrice: true, productId: true, product: { select: { stock: true } } },
+    select: { price: true, salePrice: true, productId: true, regionPrices: { select: { regionKey: true, price: true } }, product: { select: { stock: true, regionalPricingEnabled: true } } },
   });
   if (!replacementVariant) throw notFound('Replacement variant not found.');
   if (replacementVariant.productId !== line.productId) {
@@ -220,7 +236,11 @@ export async function requestExchange(customerId: string, input: CreateExchangeI
     select: { fractionDigits: true, roundingIncrement: true },
   });
   const priceDifference = computePriceDifference({
-    replacementBaseMinor: replacementVariant.salePrice ?? replacementVariant.price,
+    // The replacement costs what it would cost for the order's shipping country (regional price, then the live sale).
+    replacementBaseMinor: effectiveUnitPrice(
+      { price: regionalListPrice(replacementVariant.price, replacementVariant.regionPrices, replacementVariant.product.regionalPricingEnabled, orderCountry(order.shippingAddressJson)), salePrice: replacementVariant.salePrice },
+      (await loadSaleResolver()).forProduct(replacementVariant.productId),
+    ),
     lineUnitPrice: currentUnitPrice,
     qty: input.qty,
     currency: order.currency,

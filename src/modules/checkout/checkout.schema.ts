@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { customerAddressSchema, customerEmailField } from '../customers/customer.schema.js';
+import { MAX_PERSONALISATIONS, PERSONALISATION_MAX_TEXT_LENGTH } from '../personalisation/personalisation.rules.js';
 import { SUPPORTED_CURRENCY_CODES } from '../settings/settings.schema.js';
 
 export const orderAddressSchema = customerAddressSchema.omit({ label: true, isDefault: true });
@@ -12,6 +13,15 @@ export const checkoutLineSchema = z.object({
   // maxQtyPerLine from settings is enforced per request in computePreview (M-S1),
   // so lowering the setting immediately lowers what checkout accepts.
   quantity: z.number().int('Whole numbers only.').min(1).max(99),
+  /**
+   * What the buyer entered for the product's personalisation fields: fieldId -> text / chosen option.
+   * Bounded here (≤5 keys, short ids, ≤1000 chars each); the product's own rules (required, max length,
+   * allowed options, unknown fields) are enforced when the lines are resolved.
+   */
+  personalisation: z
+    .record(z.string().min(1).max(191), z.string().max(PERSONALISATION_MAX_TEXT_LENGTH))
+    .refine((v) => Object.keys(v).length <= MAX_PERSONALISATIONS, `At most ${MAX_PERSONALISATIONS} personalisation fields.`)
+    .optional(),
 });
 
 export const validateCouponSchema = z.object({

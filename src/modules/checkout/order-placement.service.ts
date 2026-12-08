@@ -1,4 +1,5 @@
 import { prisma } from '../../shared/database/prisma.js';
+import { dispatchByDate } from '../processing-profiles/processing.rules.js';
 import { badRequest, conflict, HttpError } from '../../shared/errors/http-error.js';
 import { emitNotificationEvent } from '../../shared/events/notification-events.js';
 import { buildRateSnapshot, convertFromBase } from '../../shared/utils/currency.js';
@@ -6,8 +7,10 @@ import { adjustmentData } from '../../shared/utils/inventory-adjustments.js';
 import { emitLowStockIfCrossed } from '../inventory/low-stock-alert.js';
 import { guestTokenExpiry, hashGuestToken, newGuestToken } from '../orders/order-guest-token.service.js';
 import { ORDER_INCLUDE } from '../orders/order.mapper.js';
+import { orderLinePersonalisationCreate } from '../personalisation/personalisation.rules.js';
 import type { PlaceOrderInput } from './checkout.schema.js';
 import { computePreview, customerKeyFor } from './checkout.service.js';
+import { consumeOffer } from '../offers/offer.service.js';
 import {
   isCouponRedemptionClash,
   isIdempotencyKeyClash,
@@ -110,9 +113,11 @@ export async function placeOrder(input: PlaceOrderInput, customerId: string | nu
     }
   }
 
-  const { context, resolved, stockIssues, quote, taxRate, totals, couponError, coupon } = await computePreview(
+  const { context, resolved, stockIssues, quote, taxRate, totals, couponError, coupon, processing } = await computePreview(
     { lines: input.lines, currency: input.currency, country: input.address.country, region: input.address.region, shippingMethodId: input.shippingMethodId, couponCode: input.couponCode },
     customerKey,
+    // F-3: this checkout's own holds (created at create-order) must not block its own order.
+    input.razorpayOrderId ?? null,
   );
 
   if (stockIssues.length) {
@@ -265,6 +270,7 @@ export async function placeOrder(input: PlaceOrderInput, customerId: string | nu
         shippingMethodLabel: quote.label,
         shippingMinDays: quote.minDays,
         shippingMaxDays: quote.maxDays,
+        dispatchBy: dispatchByDate(new Date(), processing.max),
         paymentMethod: storedPaymentMethod,
         // C2: the gateway ids are persisted, not discarded. paymentReference is the
         // Razorpay payment id — the refund/reconciliation key (@@unique, so one
@@ -287,6 +293,7 @@ export async function placeOrder(input: PlaceOrderInput, customerId: string | nu
             unitPrice: l.unitPriceConverted,
             quantity: l.quantity,
             lineTotal: l.lineTotalConverted,
+            ...orderLinePersonalisationCreate(l.personalisation),
           })),
         },
         events: { create: [{ type: 'created', message: 'Order placed.', actor: 'customer' }] },
@@ -305,6 +312,12 @@ export async function placeOrder(input: PlaceOrderInput, customerId: string | nu
       }
     }
 
+    // Accepted buyer offers that set a line price are consumed with the order (one use, same transaction).
+    // A concurrent order that already used the offer makes this throw a 409, rolling everything back.
+    for (const offerId of new Set(resolved.map((l) => l.offerId).filter((id): id is string => !!id))) {
+      await consumeOffer(tx, offerId, created.id);
+    }
+
     // H5 + L4: consume the stock holds for this Razorpay order and mark the persisted
     // Razorpay order row 'paid', in the same transaction as the order itself. If the
     // holds already expired, this deletes nothing — placeOrder still succeeds via
@@ -312,6 +325,15 @@ export async function placeOrder(input: PlaceOrderInput, customerId: string | nu
     if (input.razorpayOrderId) {
       await consumeHolds(tx, input.razorpayOrderId);
       await tx.razorpayOrder.updateMany({ where: { razorpayOrderId: input.razorpayOrderId }, data: { status: 'paid' } });
+    }
+    // F-14: the payment.captured webhook can arrive before this order commits and record an
+    // 'unmatched' recovery for this very payment. Resolve it now that the order exists.
+    if (input.razorpayPaymentId) {
+      await tx.$executeRawUnsafe(
+        `UPDATE payment_recoveries SET status = 'resolved', resolution_note = ?, updated_at = NOW(3) WHERE razorpay_payment_id = ? AND status = 'unmatched'`,
+        `Order ${number} was created for this payment (webhook arrived first).`,
+        input.razorpayPaymentId,
+      );
     }
 
     // Stock-history rows for the sale (H2): one per line, in the same transaction as the

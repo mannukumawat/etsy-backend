@@ -23,7 +23,9 @@ export type NotificationEventType =
   | 'wallet.topped_up'
   | 'wallet.refunded'
   | 'wallet.spend'
-  | 'inventory.low_stock';
+  | 'inventory.low_stock'
+  | 'offer.received'
+  | 'offer.decided';
 
 export type NotificationEvent =
   | { type: 'order.placed'; orderId: string; orderNumber: string; customerId: string | null; customerEmail: string; totalMinor: number; currency: string }
@@ -39,7 +41,9 @@ export type NotificationEvent =
   | { type: 'wallet.topped_up'; customerId: string; amountMinor: number; walletTxId: string; newBalanceMinor: number }
   | { type: 'wallet.refunded'; customerId: string; amountMinor: number; walletTxId: string; returnId?: string; newBalanceMinor: number }
   | { type: 'wallet.spend'; customerId: string; amountMinor: number; walletTxId: string; orderId: string }
-  | { type: 'inventory.low_stock'; variantId: string; sku: string; productName: string; stock: number; threshold: number };
+  | { type: 'inventory.low_stock'; variantId: string; sku: string; productName: string; stock: number; threshold: number }
+  | { type: 'offer.received'; offerId: string; productName: string; customerName: string; amountMinor: number }
+  | { type: 'offer.decided'; offerId: string; customerId: string; productName: string; decision: 'accepted' | 'declined' | 'countered' };
 
 /** Handler registered by the notifications module. Replaced at startup; no-op until set. */
 let _handler: ((event: NotificationEvent) => Promise<void>) | null = null;

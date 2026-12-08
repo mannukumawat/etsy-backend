@@ -3,6 +3,7 @@ import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from '../../../app.js';
 import { prisma } from '../../../shared/database/prisma.js';
+import { cleanupCustomerOtps, registerCustomerViaApi } from '../../../test-utils/customer-session.js';
 
 const app = createApp();
 const tag = randomBytes(8).toString('hex');
@@ -39,10 +40,10 @@ describe('customer profile and address integration', () => {
   let sessionB: ReturnType<typeof sessionFrom>;
 
   beforeAll(async () => {
-    const registerA = await request(app).post('/api/customer/auth/register').send({
+    const registerA = await registerCustomerViaApi(app, {
       name: 'Profile Tester A', email: emails.a, phone: '9876543210', password: 'ProfilePass123',
     });
-    const registerB = await request(app).post('/api/customer/auth/register').send({
+    const registerB = await registerCustomerViaApi(app, {
       name: 'Profile Tester B', email: emails.b, phone: '9876543211', password: 'ProfilePass123',
     });
     expect(registerA.status).toBe(201);
@@ -53,6 +54,7 @@ describe('customer profile and address integration', () => {
 
   afterAll(async () => {
     await prisma.customer.deleteMany({ where: { email: { in: [emails.a, emails.b] } } });
+    await cleanupCustomerOtps([emails.a, emails.b]);
   }, 30_000);
 
   it('persists profile edits and rejects email conflicts and invalid phones', async () => {

@@ -93,8 +93,8 @@ describe('getDashboardSummary (H13)', () => {
   it('maps top products from the grouped query', async () => {
     const res = await getDashboardSummary(range);
     expect(res.topProducts).toEqual([
-      { productId: 'p-mug', name: { en: 'Mug' }, units: 12, revenueUsd: 400000 },
-      { productId: 'p-plate', name: { en: 'Plate' }, units: 4, revenueUsd: 80000 },
+      { productId: 'p-mug', name: { en: 'Mug', hi: '' }, units: 12, revenueUsd: 400000 },
+      { productId: 'p-plate', name: { en: 'Plate', hi: '' }, units: 4, revenueUsd: 80000 },
     ]);
   });
 

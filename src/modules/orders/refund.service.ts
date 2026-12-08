@@ -413,3 +413,50 @@ export async function verifyManualRefund(refundId: string): Promise<OrderRefundV
   const updated = await findRefundById(refundId);
   return toRefundView(updated!);
 }
+
+/**
+ * F-5: settles a Razorpay refund that was still 'processing' (or 'pending') when it was issued, from the
+ * `refund.processed` / `refund.failed` webhook. Matched by the gateway refund id stored in `reference`.
+ * Idempotent: a refund that is already completed/failed is left alone (Razorpay retries webhooks).
+ * processed → row completed + order totals moved + the linked return (if any) marked refunded.
+ * failed    → row failed; order totals untouched; an order event tells the owner to refund again.
+ */
+export async function settleGatewayRefund(
+  gatewayRefundId: string,
+  outcome: 'processed' | 'failed',
+): Promise<{ matched: boolean; status?: string }> {
+  const row = await prisma.refund.findFirst({ where: { reference: gatewayRefundId, method: 'original' } });
+  if (!row) return { matched: false };
+  if (row.status !== 'processing' && row.status !== 'pending') return { matched: true, status: row.status };
+  const order = await prisma.order.findUnique({ where: { id: row.orderId } });
+  if (!order) return { matched: false };
+
+  if (outcome === 'failed') {
+    await prisma.$transaction(async (tx) => {
+      const upd = await tx.refund.updateMany({ where: { id: row.id, status: { in: ['processing', 'pending'] } }, data: { status: 'failed', failedAt: new Date() } });
+      if (upd.count === 0) return;
+      await tx.orderEvent.create({
+        data: { orderId: order.id, type: 'refund', message: `Razorpay refund ${gatewayRefundId} FAILED (${row.amount} ${order.currency}). No money was returned — refund again or record a manual refund.`, actor: 'system' },
+      });
+    });
+    return { matched: true, status: 'failed' };
+  }
+
+  await prisma.$transaction(async (tx) => {
+    const upd = await tx.refund.updateMany({ where: { id: row.id, status: { in: ['processing', 'pending'] } }, data: { status: 'completed', completedAt: new Date() } });
+    if (upd.count === 0) return; // a concurrent delivery already settled it
+    await applyOrderRefundTotals(tx, order, row.amount, `Razorpay refund ${gatewayRefundId} settled (${row.amount} ${order.currency}).`);
+    if (row.returnId) {
+      const moved = await tx.returnRequest.updateMany({
+        where: { id: row.returnId, status: { not: 'refunded' } },
+        data: { status: 'refunded', refundAmount: row.amount, refundedAt: new Date() },
+      });
+      if (moved.count > 0) {
+        await tx.returnEvent.create({
+          data: { id: randomHexId(12), returnId: row.returnId, type: 'refunded', actor: 'system', actorId: null, message: `Razorpay refund ${gatewayRefundId} settled.` },
+        });
+      }
+    }
+  });
+  return { matched: true, status: 'completed' };
+}

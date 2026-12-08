@@ -13,7 +13,7 @@ import { listRefundsForOrders, verifyManualRefund } from './refund.service.js';
 export const adminOrdersRouter = Router();
 adminOrdersRouter.use(requireOwner);
 
-const ORDER_SORTS: OrderListSort[] = ['date', 'total', 'number'];
+const ORDER_SORTS: OrderListSort[] = ['date', 'total', 'number', 'dispatch'];
 
 adminOrdersRouter.get(
   '/',
@@ -31,6 +31,7 @@ adminOrdersRouter.get(
       to: String(req.query.to ?? '').trim(),
       pending: req.query.pending === '1',
       paidOnly: req.query.paidOnly === '1',
+      dispatch: String(req.query.dispatch ?? '').trim(),
       sort,
       dir: req.query.dir === 'asc' ? 'asc' : 'desc',
       page: parsePage(req.query.page),

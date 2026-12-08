@@ -1,3 +1,4 @@
+import { emitRestockIfBackInStock } from '../restock-requests/restock-request.service.js';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '../../shared/database/prisma.js';
 import { badRequest, conflict, notFound } from '../../shared/errors/http-error.js';
@@ -5,6 +6,7 @@ import { parseStringMap } from '../../shared/utils/json.js';
 import { toInventoryRow, toStockAdjustment } from './inventory.mapper.js';
 import { MAX_STOCK_PER_VARIANT, type InventoryAdjustInput } from './inventory.schema.js';
 import { emitLowStockIfCrossed } from './low-stock-alert.js';
+import { categoryScopeIds } from '../categories/category-tree.js';
 
 // Stock is ONE shared pool per product (Product.stock); every variant row of a product shows the same number; this module adds an
 // adjustment log (InventoryAdjustment) and the one operation that is allowed to change stock outside
@@ -50,7 +52,6 @@ export interface InventoryListQuery {
   stock: string;
   category: string;
   status: string;
-  itemGroup: string;
   navLink: string;
   /** 'product' | 'sku' | 'stock'. */
   sort: string;
@@ -72,9 +73,8 @@ export async function listInventory(query: InventoryListQuery) {
   // category/status constrain the product relation.
   const productWhere: Record<string, unknown> = {};
   if (stockWhere) productWhere.stock = stockWhere.stock;
-  if (query.category) productWhere.categoryId = query.category;
+  if (query.category) productWhere.categoryId = { in: await categoryScopeIds(query.category) };
   if (query.status) productWhere.status = query.status;
-  if (query.itemGroup) productWhere.itemGroupId = query.itemGroup;
   if (query.navLink) productWhere.navLinkId = query.navLink;
   const where = {
     ...(Object.keys(productWhere).length ? { product: productWhere } : {}),
@@ -194,5 +194,6 @@ export async function adjustStock(input: InventoryAdjustInput, actor: string) {
   });
   // M-I5: alert the owner when this move crosses the variant down through the threshold.
   void emitLowStockIfCrossed(input.variantId, before, after);
+  emitRestockIfBackInStock(variant.product.id, before, after);
   return toStockAdjustment(adjustment);
 }

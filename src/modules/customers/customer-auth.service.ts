@@ -77,7 +77,7 @@ export async function requestCustomerOtp(emailInput: string, purpose: CustomerOt
       { html: template.html },
     );
     if (!delivery.delivered && env.isProd) throw new Error('Email provider did not accept the OTP email.');
-    if (!delivery.delivered) logger.warn('OTP code for %s: %s (email not delivered — no SMTP configured)', email, code);
+    if (!delivery.delivered) logger.warn(`OTP code for ${email}: ${code} (email not delivered — no SMTP configured)`);
   } catch (error) {
     // A failed delivery must not consume the user's cooldown/daily quota.
     await prisma.customerAuthOtp.delete({ where: { id: otpRow.id } }).catch(() => {});

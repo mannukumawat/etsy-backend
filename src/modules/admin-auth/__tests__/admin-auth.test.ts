@@ -45,6 +45,8 @@ describe('owner auth (/api/admin/auth)', () => {
       expect(mocks.prisma.owner.findUnique).toHaveBeenCalledWith({ where: { email: 'owner@test.example' } });
       expect(res.body).toEqual({
         owner: { id: OWNER.id, email: OWNER.email, name: OWNER.name, role: 'owner' },
+        // `token` is also returned in the body (Bearer fallback for the admin app) alongside the httpOnly cookie.
+        token: expect.any(String),
         csrfToken: expect.stringMatching(/^[0-9a-f]{64}$/),
       });
       expect(JSON.stringify(res.body)).not.toContain(OWNER.passwordHash);

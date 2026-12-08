@@ -2,6 +2,7 @@ import { mediaUrl } from '../../shared/config/env.js';
 import { prisma } from '../../shared/database/prisma.js';
 import { badRequest, conflict, notFound } from '../../shared/errors/http-error.js';
 import { stringifyJson } from '../../shared/utils/json.js';
+import { loadCatalogContext } from '../products/catalog-context.js';
 import { PRODUCT_INCLUDE, toStorefrontProduct } from '../products/product.mapper.js';
 import { ratingSummaries } from '../reviews/review-stats.service.js';
 import { toStorefrontCollection } from './collection.mapper.js';
@@ -154,7 +155,7 @@ export async function listPublishedCollections() {
   );
 }
 
-export async function getPublishedCollection(slug: string) {
+export async function getPublishedCollection(slug: string, country?: string | null) {
   const row = await prisma.collection.findFirst({ where: { slug, status: 'published' }, include: COLLECTION_INCLUDE });
   if (!row) throw notFound('Collection not found.');
 
@@ -163,7 +164,8 @@ export async function getPublishedCollection(slug: string) {
     ? await prisma.product.findMany({ where: { id: { in: productIds }, ...VISIBLE_PRODUCT }, include: PRODUCT_INCLUDE })
     : [];
   const ratings = await ratingSummaries(products.map((p) => p.id));
-  const byId = new Map(products.map((p) => [p.id, toStorefrontProduct(p, ratings.get(p.id))]));
+  const catalog = await loadCatalogContext(new Date(), country);
+  const byId = new Map(products.map((p) => [p.id, toStorefrontProduct(p, ratings.get(p.id), catalog)]));
 
   const body = toStorefrontCollection(row, (id) => byId.get(id));
   // A circle without its own photo borrows one from what it links to (the category's image, or the

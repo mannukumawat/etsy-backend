@@ -21,7 +21,6 @@ inventoryRouter.get(
       stock: str(req.query.stock),
       category: str(req.query.category),
       status: str(req.query.status),
-      itemGroup: str(req.query.itemGroup),
       navLink: str(req.query.navLink),
       sort: str(req.query.sort) || 'product',
       dir: req.query.dir === 'desc' ? 'desc' : 'asc',

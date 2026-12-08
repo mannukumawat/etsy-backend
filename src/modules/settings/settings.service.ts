@@ -7,6 +7,7 @@ import { stringifyJson } from '../../shared/utils/json.js';
 import { syncLiveRates } from './exchange-rate.service.js';
 import { CURRENCY_META as ALL_CURRENCY_META } from './currency-directory.js';
 import { toAdminSettings, toPublicSettings } from './settings.mapper.js';
+import { listShippingProfiles, resolveShippingProfileId } from '../shipping-profiles/shipping-profile.service.js';
 import type { CurrencySettingsInput, ShippingSettingsInput, StoreSettingsInput, TaxSettingsInput } from './settings.schema.js';
 
 // Four independently-editable settings sections (store, shipping, tax, currencies), each
@@ -15,15 +16,16 @@ import type { CurrencySettingsInput, ShippingSettingsInput, StoreSettingsInput, 
 // replaces exactly one section, matching the five separate admin settings pages.
 
 export async function loadAdminSettings() {
-  const [store, shipping, tax, currencies, regions] = await Promise.all([
+  const [store, shipping, tax, currencies, regions, profiles] = await Promise.all([
     prisma.storeSettings.findUniqueOrThrow({ where: { id: 'singleton' } }),
     prisma.shippingSettings.findUniqueOrThrow({ where: { id: 'singleton' }, include: { zones: { orderBy: { position: 'asc' } } } }),
     prisma.taxSettings.findUniqueOrThrow({ where: { id: 'singleton' }, include: { rules: true } }),
     prisma.currencySettings.findUniqueOrThrow({ where: { id: 'singleton' }, include: { currencies: true } }),
     prisma.supportedRegion.findMany({ where: { enabled: true }, orderBy: { position: 'asc' } }),
+    listShippingProfiles(),
   ]);
   return {
-    ...toAdminSettings({ store, shipping, tax, currencies }),
+    ...toAdminSettings({ store, shipping, tax, currencies, profiles }),
     regions: regions.map((r) => ({ code: r.code, name: r.name, languageCode: r.languageCode, currency: r.currency, enabled: r.enabled, position: r.position })),
     // M13: admin-only delivery status for password-reset emails. The customer reset
     // endpoint always answers { ok: true } (no user-enumeration leak), so this is the
@@ -59,20 +61,23 @@ export async function saveStoreSettings(input: StoreSettingsInput, actor: string
 }
 
 export async function saveShippingSettings(input: ShippingSettingsInput, actor: string) {
+  const profileId = await resolveShippingProfileId(input.profileId);
   await prisma.$transaction(async (tx) => {
     const enabledRegions = await tx.supportedRegion.findMany({ where: { enabled: true }, select: { code: true } });
     const allowedCodes = new Set(enabledRegions.map((r) => r.code));
-    const filteredZones = input.zones.map((z) => ({ ...z, countries: z.countries.filter((c) => allowedCodes.has(c)) }));
+    const filteredZones = input.zones.map((z) => ({ ...z, countries: z.countries.filter((c) => c === '*' || allowedCodes.has(c)) }));
     await tx.shippingSettings.upsert({
       where: { id: 'singleton' },
       create: { id: 'singleton', unsupportedMessageEn: input.unsupportedMessage.en, unsupportedMessageHi: input.unsupportedMessage.hi, freeShippingThreshold: input.freeShippingThreshold ?? null },
       update: { unsupportedMessageEn: input.unsupportedMessage.en, unsupportedMessageHi: input.unsupportedMessage.hi, freeShippingThreshold: input.freeShippingThreshold ?? null },
     });
-    await tx.shippingZone.deleteMany({ where: { settingsId: 'singleton' } });
+    // Only THIS delivery profile's zones are replaced; other profiles keep theirs.
+    await tx.shippingZone.deleteMany({ where: { settingsId: 'singleton', profileId } });
     if (filteredZones.length) {
       await tx.shippingZone.createMany({
         data: filteredZones.map((z, position) => ({
           settingsId: 'singleton',
+          profileId,
           nameEn: z.name,
           countries: stringifyJson(z.countries),
           standardEnabled: z.standard.enabled, standardRate: z.standard.rate, standardMinDays: z.standard.minDays, standardMaxDays: z.standard.maxDays,
@@ -81,7 +86,7 @@ export async function saveShippingSettings(input: ShippingSettingsInput, actor: 
         })),
       });
     }
-    await recordAuditLog(tx, { actor, action: 'settings.shipping', targetType: 'settings', targetId: 'shipping', detail: `Shipping settings updated (${filteredZones.length} zone(s), free-shipping threshold ${input.freeShippingThreshold == null ? 'off' : `${input.freeShippingThreshold} USD minor`}).` });
+    await recordAuditLog(tx, { actor, action: 'settings.shipping', targetType: 'settings', targetId: 'shipping', detail: `Shipping settings updated (profile ${profileId}, ${filteredZones.length} zone(s), free-shipping threshold ${input.freeShippingThreshold == null ? 'off' : `${input.freeShippingThreshold} USD minor`}).` });
   });
   return loadAdminSettings();
 }
@@ -312,7 +317,8 @@ export async function getPublicSettings() {
     reviewCount: reviewAgg._count._all,
     salesCount,
   };
-  return toPublicSettings({ store, currencies, shipping, logoUrl, stats, languages, regions });
+  const shippingProfiles = await prisma.shippingProfile.findMany({ select: { id: true, isDefault: true } });
+  return toPublicSettings({ store, currencies, shipping, logoUrl, stats, languages, regions, shippingProfiles });
 }
 
 /** Called by a scheduler on hosts that cannot keep a timer alive (Vercel Cron sends

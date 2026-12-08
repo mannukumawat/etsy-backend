@@ -188,3 +188,21 @@ export const contactLimiter = rateLimit({
   limit: 10,
   handler: jsonHandler('Too many messages from this network. Please wait a moment and try again.', CONTACT_WINDOW_MS),
 });
+
+/** Buyer offers: 20/min per IP. Offers are signed-in only, this just stops scripted spam. */
+const OFFER_WINDOW_MS = 60_000;
+export const offerLimiter = rateLimit({
+  ...base,
+  windowMs: OFFER_WINDOW_MS,
+  limit: 20,
+  handler: jsonHandler('Too many offers from this network. Please wait a moment and try again.', OFFER_WINDOW_MS),
+});
+
+/** "Notify me when it's back": 10/min per IP, anonymous endpoint. */
+const RESTOCK_WINDOW_MS = 60_000;
+export const restockRequestLimiter = rateLimit({
+  ...base,
+  windowMs: RESTOCK_WINDOW_MS,
+  limit: 10,
+  handler: jsonHandler('Too many requests from this network. Please wait a moment and try again.', RESTOCK_WINDOW_MS),
+});

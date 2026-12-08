@@ -1,3 +1,4 @@
+import { emitRestockIfBackInStock } from '../restock-requests/restock-request.service.js';
 import { prisma } from '../../shared/database/prisma.js';
 import { badRequest, conflict, notFound } from '../../shared/errors/http-error.js';
 import { randomHexId } from '../../shared/utils/ids.js';
@@ -303,6 +304,7 @@ export async function inspectReturn(id: string, input: InspectReturnInput, actor
             const afterRow = await tx.product.findUnique({ where: { id: variant.product.id }, select: { stock: true } });
             const after = afterRow?.stock ?? variant.product.stock + input.acceptedQty;
             const before = after - input.acceptedQty;
+            emitRestockIfBackInStock(variant.product.id, before, after);
             await tx.inventoryAdjustment.create({
               data: adjustmentData({
                 productId: variant.product.id,

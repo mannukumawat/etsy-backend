@@ -3,6 +3,7 @@ import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from '../../../app.js';
 import { prisma } from '../../../shared/database/prisma.js';
+import { registerCustomerViaApi } from '../../../test-utils/customer-session.js';
 import { createRealOwnerFixture, type RealOwnerFixture } from '../../../__tests__/support/real-owner.js';
 
 // End-to-end review flow against the real dev database. Every customer/order/review created here is
@@ -18,7 +19,7 @@ function asArray(raw: unknown): string[] {
 }
 function session(setCookie: unknown) {
   const lines = asArray(setCookie);
-  const csrf = lines.find((c) => c.startsWith('ys_customer_csrf='))?.match(/ys_customer_csrf=([^;]+)/)?.[1] ?? '';
+  const csrf = lines.find((c) => /^ys_(customer_)?csrf=/.test(c))?.match(/^ys_(?:customer_)?csrf=([^;]+)/)?.[1] ?? '';
   return { cookie: lines.map((c) => c.split(';')[0]).join('; '), csrf };
 }
 
@@ -27,7 +28,7 @@ const customerIds: string[] = [];
 const orderIds: string[] = [];
 
 async function register(label: string): Promise<Session & { id: string }> {
-  const res = await request(app).post('/api/customer/auth/register').send({ name: `Review ${label}`, email: `test.review.${label}.${tag}@example.test`, password: 'TestPass123' });
+  const res = await registerCustomerViaApi(app, { name: `Review ${label}`, email: `test.review.${label}.${tag}@example.test`, password: 'TestPass123' });
   expect(res.status).toBe(201);
   customerIds.push(res.body.customer.id);
   return { ...session(res.headers['set-cookie']), id: res.body.customer.id };
@@ -97,6 +98,7 @@ describe('product reviews', () => {
     await prisma.review.deleteMany({ where: { customerId: { in: customerIds } } });
     await prisma.order.deleteMany({ where: { id: { in: orderIds } } });
     await prisma.customer.deleteMany({ where: { id: { in: customerIds } } });
+    await prisma.customerAuthOtp.deleteMany({ where: { email: { endsWith: `.${tag}@example.test`, startsWith: 'test.review.' } } });
     await testOwner.cleanup();
   });
 

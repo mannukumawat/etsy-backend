@@ -49,7 +49,11 @@ const shippingZoneSchema = z
   .object({
     id: z.string().min(1).optional(),
     name: z.string().trim().min(1, 'Zone name is required.').max(60),
-    countries: z.array(z.string().length(2).transform((c) => c.toUpperCase())).min(1, 'Add at least one country.'),
+    // A 2-letter country code, or '*' = "Everyone else" (every country not in another zone).
+    countries: z
+      .array(z.string().regex(/^([A-Za-z]{2}|\*)$/, 'Use a 2-letter country code.').transform((c) => c.toUpperCase()))
+      .min(1, 'Add at least one country.')
+      .refine((list) => !list.includes('*') || list.length === 1, 'The "Everyone else" zone cannot also list countries.'),
     standard: z.object({
       enabled: z.boolean(),
       rate: z.number().int().min(0).max(1_000_000),
@@ -74,6 +78,8 @@ export const shippingSettingsSchema = z
     // L-S3: at least one zone (checkout has nowhere to ship to with zero zones)
     // and at most 20 — the admin form enforces the same bounds, so a 21st zone
     // can no longer fail server-side with a `zones` error the form cannot show.
+    /** Delivery profile whose zones are being saved. Omitted = the default profile (backward compatible). */
+    profileId: z.string().min(1).optional(),
     zones: z.array(shippingZoneSchema).min(1, 'Add at least one shipping zone.').max(20, 'At most 20 shipping zones.'),
     unsupportedMessage: localized(300),
     /** Free-shipping threshold in USD minor units (M-S2). Null = no threshold. */

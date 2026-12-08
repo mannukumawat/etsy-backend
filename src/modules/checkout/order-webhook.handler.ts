@@ -16,6 +16,7 @@ import type { Request, Response } from 'express';
 import { verifyRazorpayWebhookSignature } from '../../shared/utils/webhook.js';
 import { errorMessage, logger } from '../../shared/observability/logger.js';
 import { recordCapturedPayment, recordFailedPayment } from './payment-recovery.service.js';
+import { settleGatewayRefund } from '../orders/refund.service.js';
 
 interface RazorpayPaymentEntity {
   id?: string;
@@ -34,7 +35,7 @@ export async function handleOrderRazorpayWebhook(req: Request, res: Response): P
     return;
   }
 
-  let event: { event: string; payload?: { payment?: { entity?: RazorpayPaymentEntity } } };
+  let event: { event: string; payload?: { payment?: { entity?: RazorpayPaymentEntity }; refund?: { entity?: { id?: string } } } };
   try {
     event = JSON.parse(rawBody.toString('utf8'));
   } catch {
@@ -45,6 +46,23 @@ export async function handleOrderRazorpayWebhook(req: Request, res: Response): P
   // Only payment.captured and payment.failed carry reconciliation work. Failed
   // payments never charged the customer, so there is no recovery row — but an order
   // that exists for a failed payment must be marked failed (see recordFailedPayment).
+  // F-5: settle refunds that were still processing when issued.
+  if (event.event === 'refund.processed' || event.event === 'refund.failed') {
+    const refundId = event.payload?.refund?.entity?.id;
+    if (!refundId) {
+      res.status(400).json({ error: { message: 'Missing refund details in webhook.' } });
+      return;
+    }
+    try {
+      const result = await settleGatewayRefund(String(refundId), event.event === 'refund.processed' ? 'processed' : 'failed');
+      res.json(result.matched ? { status: 'settled', refundStatus: result.status } : { status: 'ignored' });
+    } catch (err) {
+      logger.error('refund webhook failed', { requestId: req.requestId ?? null, error: errorMessage(err) });
+      res.status(500).json({ error: { message: 'Internal error processing webhook.' } });
+    }
+    return;
+  }
+
   if (event.event !== 'payment.captured' && event.event !== 'payment.failed') {
     res.json({ status: 'ignored' });
     return;

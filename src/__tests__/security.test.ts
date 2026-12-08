@@ -5,6 +5,7 @@ import { createApp } from '../app.js';
 import { guestTokenExpiry, hashGuestToken, newGuestToken } from '../modules/orders/order-guest-token.service.js';
 import { env } from '../shared/config/env.js';
 import { prisma } from '../shared/database/prisma.js';
+import { registerCustomerViaApi } from '../test-utils/customer-session.js';
 import { createRealOwnerFixture, type RealOwnerFixture } from './support/real-owner.js';
 
 // Regression tests for the fixes from the 2026-10-31 access-control audit:
@@ -73,7 +74,7 @@ describe('security regression: admin media access control', () => {
 
   it('rejects a signed-in customer (not owner) from the media inventory', async () => {
     const email = `test.media.customer.${randomBytes(4).toString('hex')}@example.test`;
-    const register = await request(app).post('/api/customer/auth/register').send({ name: 'Media Tester', email, password: 'TestPass123' });
+    const register = await registerCustomerViaApi(app, { name: 'Media Tester', email, password: 'TestPass123' });
     const customerCookies = cookieHeader(register.headers['set-cookie']);
     try {
       const res = await request(app).get('/api/admin/media').set('Cookie', customerCookies);
@@ -160,11 +161,12 @@ describe('customer profile avatar persistence', () => {
 
   afterAll(async () => {
     await prisma.customer.deleteMany({ where: { email } });
+    await prisma.customerAuthOtp.deleteMany({ where: { email } });
     if (mediaId) await prisma.media.deleteMany({ where: { id: mediaId } });
   });
 
   it('uploads an authenticated avatar, persists its URL and serves the referenced image', async () => {
-    const register = await request(app).post('/api/customer/auth/register').send({
+    const register = await registerCustomerViaApi(app, {
       name: 'Avatar Tester', email, phone: '9876500000', password: 'TestPass123',
     });
     expect(register.status).toBe(201);
@@ -216,6 +218,7 @@ describe('security regression: order access control', () => {
   afterAll(async () => {
     await prisma.order.deleteMany({ where: { id: { in: createdOrderIds } } });
     await prisma.customer.deleteMany({ where: { email: { in: createdCustomerEmails } } });
+    await prisma.customerAuthOtp.deleteMany({ where: { email: { in: createdCustomerEmails } } });
     for (const [variantId, qty] of consumed) {
       await prisma.productVariant.update({ where: { id: variantId }, data: { stock: { increment: qty } } });
     }
@@ -313,8 +316,8 @@ describe('security regression: order access control', () => {
     const emailB = `test.acctB.${randomBytes(4).toString('hex')}@example.test`;
     createdCustomerEmails.push(emailA, emailB);
 
-    const regA = await request(app).post('/api/customer/auth/register').send({ name: 'Test A', email: emailA, password: 'TestPass123' });
-    const regB = await request(app).post('/api/customer/auth/register').send({ name: 'Test B', email: emailB, password: 'TestPass123' });
+    const regA = await registerCustomerViaApi(app, { name: 'Test A', email: emailA, password: 'TestPass123' });
+    const regB = await registerCustomerViaApi(app, { name: 'Test B', email: emailB, password: 'TestPass123' });
     const cookiesA = cookieHeader(regA.headers['set-cookie']);
     const cookiesB = cookieHeader(regB.headers['set-cookie']);
 
@@ -379,7 +382,7 @@ describe('security regression: order access control', () => {
 
 describe('security regression: rate limiting', () => {
   it('returns 429 with Retry-After after repeated failed owner login attempts for one account', async () => {
-    const attempts = Array.from({ length: 7 }, (_, i) =>
+    const attempts = Array.from({ length: 22 }, (_, i) =>
       request(app).post('/api/admin/auth/login').send({ email: 'rate-limit-test@example.test', password: `wrong-${i}` }),
     );
     const results = [];

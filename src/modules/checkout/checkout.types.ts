@@ -1,3 +1,4 @@
+import type { PersonalisationEntry } from '../personalisation/personalisation.rules.js';
 import type { OrderRow } from '../orders/order.mapper.js';
 
 /** Who is buying. Drives the per-customer coupon limit key: `acct:<customerId>` for a signed-in account,
@@ -29,6 +30,14 @@ export interface ResolvedLine {
   variantLabelHi: string;
   imageUrl: string;
   availableStock: number;
+  /** Validated personalisation snapshot (blank optional fields dropped); saved on the order line. */
+  personalisation: PersonalisationEntry[];
+  /** The product's processing profile (null = default profile); the slowest line sets the order's dispatch-by date. */
+  processing: { minDays: number; maxDays: number; unit: string } | null;
+  /** Set when an accepted buyer offer set this line's price; consumed in the order transaction. */
+  offerId?: string;
+  /** The product's delivery profile (null = default profile); lines are grouped by it for the shipping quote. */
+  shippingProfileId?: string | null;
 }
 
 export interface StockIssue {

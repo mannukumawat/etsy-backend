@@ -9,7 +9,8 @@ const mocks = vi.hoisted(() => {
   return {
     prisma: {
       owner: { findUnique: vi.fn() },
-      category: { findMany: vi.fn(), create: vi.fn(), update: vi.fn() },
+      revokedSession: { findUnique: vi.fn().mockResolvedValue(null) },
+      category: { findMany: vi.fn(), findUnique: vi.fn(), count: vi.fn(), create: vi.fn(), update: vi.fn() },
       media: { findMany: vi.fn() },
     },
   };
@@ -33,6 +34,7 @@ const categoryRow = (overrides: Record<string, unknown> = {}) => ({
   bannerId: null,
   displayOrder: 2,
   isActive: true,
+  parentId: null,
   createdAt: TIME,
   updatedAt: TIME,
   ...overrides,
@@ -41,18 +43,19 @@ const categoryRow = (overrides: Record<string, unknown> = {}) => ({
 const adminCategory = (productCount: number) => ({
   id: 'bowls',
   slug: 'bowls',
-  name: { en: 'Bowls' },
-  description: { en: 'Hand-thrown bowls' },
+  name: { en: 'Bowls', hi: '' },
+  description: { en: 'Hand-thrown bowls', hi: '' },
   imageId: 'm_1',
   bannerId: null,
   displayOrder: 2,
   isActive: true,
+  parentId: null,
   createdAt: '2026-03-01T10:00:00.000Z',
   updatedAt: '2026-03-01T10:00:00.000Z',
   productCount,
 });
 
-const validBody = { slug: 'bowls', name: { en: 'Bowls' }, description: { en: 'Hand-thrown bowls' }, imageId: 'm_1', bannerId: null, displayOrder: 2, isActive: true };
+const validBody = { slug: 'bowls', name: { en: 'Bowls' }, description: { en: 'Hand-thrown bowls' }, imageId: 'm_1', bannerId: null, displayOrder: 2, isActive: true, parentId: null };
 
 describe('admin categories (/api/admin/categories)', () => {
   let session: Session;
@@ -132,6 +135,7 @@ describe('admin categories (/api/admin/categories)', () => {
           bannerId: null,
           displayOrder: 2,
           isActive: true,
+          parentId: null,
         },
       });
     });
@@ -191,6 +195,7 @@ describe('admin categories (/api/admin/categories)', () => {
           bannerId: null,
           displayOrder: 2,
           isActive: true,
+          parentId: null,
         },
         include: { _count: { select: { products: true } } },
       });
@@ -203,6 +208,58 @@ describe('admin categories (/api/admin/categories)', () => {
 
       expect(res.status).toBe(404);
       expect(res.body).toEqual({ error: { code: 'not_found', message: 'Not found.', issues: [] } });
+    });
+  });
+
+  describe('category tree (2 levels)', () => {
+    const asChild = { ...validBody, slug: 'runner', parentId: 'rugs' };
+    const post = (body: unknown) => request(app).post('/api/admin/categories').set('Cookie', session.cookie).set('x-csrf-token', session.csrf).send(body as object);
+
+    it('creates a sub-category under a top-level category with no products', async () => {
+      mocks.prisma.category.findUnique.mockResolvedValue({ id: 'rugs', parentId: null, _count: { products: 0 } });
+      mocks.prisma.category.create.mockResolvedValue(categoryRow({ id: 'runner', slug: 'runner', parentId: 'rugs' }));
+
+      const res = await post(asChild);
+
+      expect(res.status).toBe(201);
+      expect(res.body.parentId).toBe('rugs');
+      expect(mocks.prisma.category.create.mock.calls[0][0].data.parentId).toBe('rugs');
+    });
+
+    it('rejects an unknown parent', async () => {
+      mocks.prisma.category.findUnique.mockResolvedValue(null);
+      const res = await post(asChild);
+      expect(res.status).toBe(400);
+      expect(res.body.error.issues).toEqual([{ path: 'parentId', message: 'Choose an existing category.' }]);
+      expect(mocks.prisma.category.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects a third level (parent is itself a sub-category)', async () => {
+      mocks.prisma.category.findUnique.mockResolvedValue({ id: 'rugs', parentId: 'home', _count: { products: 0 } });
+      const res = await post(asChild);
+      expect(res.status).toBe(400);
+      expect(res.body.error.issues).toEqual([{ path: 'parentId', message: 'Parent must be a top-level category.' }]);
+    });
+
+    it('rejects a parent that already holds products (products live on leaf categories only)', async () => {
+      mocks.prisma.category.findUnique.mockResolvedValue({ id: 'rugs', parentId: null, _count: { products: 3 } });
+      const res = await post(asChild);
+      expect(res.status).toBe(409);
+      expect(res.body.error.issues).toEqual([{ path: 'parentId', message: 'Parent has products.' }]);
+    });
+
+    it('rejects making a category its own parent', async () => {
+      const res = await request(app).put('/api/admin/categories/rugs').set('Cookie', session.cookie).set('x-csrf-token', session.csrf).send({ ...validBody, slug: 'rugs', parentId: 'rugs' });
+      expect(res.status).toBe(400);
+      expect(res.body.error.issues).toEqual([{ path: 'parentId', message: 'Choose a different parent.' }]);
+    });
+
+    it('rejects turning a category that has sub-categories into a sub-category', async () => {
+      mocks.prisma.category.findUnique.mockResolvedValue({ id: 'home', parentId: null, _count: { products: 0 } });
+      mocks.prisma.category.count.mockResolvedValue(2);
+      const res = await request(app).put('/api/admin/categories/rugs').set('Cookie', session.cookie).set('x-csrf-token', session.csrf).send({ ...validBody, slug: 'rugs', parentId: 'home' });
+      expect(res.status).toBe(400);
+      expect(res.body.error.issues).toEqual([{ path: 'parentId', message: 'Move or delete its sub-categories first.' }]);
     });
   });
 });

@@ -1,6 +1,8 @@
 import { prisma } from '../../shared/database/prisma.js';
 import { badRequest, conflict, notFound } from '../../shared/errors/http-error.js';
 import { randomHexId } from '../../shared/utils/ids.js';
+import { loadDefaultPolicyInfo } from '../return-policies/return-policy.service.js';
+import { policyFlags } from '../return-policies/return-policy.rules.js';
 import { fetchReturnWithDetails, toReturnRequestRow } from './return.repository.js';
 import type { CreateReturnInput } from './return.schema.js';
 
@@ -27,7 +29,7 @@ export interface DeliveryWindowInput {
 
 /**
  * Resolves the return / exchange window. Precedence for the length: the line's
- * override, then the product's returnDays, then the documented 7-day last resort.
+ * override, then the product's return policy window, then the documented 7-day last resort.
  * The window always starts at the delivery timestamp — never at order.updatedAt,
  * which moves on any order write (M4).
  */
@@ -154,13 +156,15 @@ export async function requestReturn(customerId: string, input: CreateReturnInput
     ? (replacementExchange.approvedQty ?? replacementExchange.requestedQty)
     : line.quantity;
 
-  // Return window: line override, else the product's returnDays, else the 7-day default —
+  // Return window: line override, else the product's return-policy window, else the 7-day default —
   // measured from the line's deliveredAt, falling back to the order's delivered event.
   const product = await prisma.product.findUnique({
     where: { id: line.productId },
-    select: { returnsAllowed: true, returnDays: true },
+    select: { returnPolicy: { select: { returnsAccepted: true, exchangesAccepted: true, windowDays: true } } },
   });
-  if (product && !product.returnsAllowed) {
+  // The policy decides eligibility and the default window (a product without one uses the store default).
+  const policy = product ? policyFlags(product.returnPolicy ?? (await loadDefaultPolicyInfo())) : null;
+  if (policy && !policy.returnsAllowed) {
     throw conflict('This product is not eligible for returns.');
   }
   const deliveredEventAt = isReplacementReturn
@@ -170,7 +174,7 @@ export async function requestReturn(customerId: string, input: CreateReturnInput
     deliveredAt: isReplacementReturn ? replacementExchange!.deliveredAt : line.deliveredAt,
     deliveredEventAt,
     lineWindowDays: line.returnWindowDays,
-    productReturnDays: product?.returnDays ?? null,
+    productReturnDays: policy?.returnDays ?? null,
   });
   assertWithinDeliveryWindow(window, 'return');
 

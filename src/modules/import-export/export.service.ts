@@ -112,14 +112,13 @@ export function buildProductImportTemplate(): Buffer {
   // --- Instructions sheet ---
   const instructions = [
     { column: 'product_name', required: 'YES', description: 'Product name. Same name on multiple rows = same product with multiple sizes. Matching is case-insensitive.' },
-    { column: 'category', required: 'YES', description: 'Category name. Auto-created if does not exist. E.g. Kilim Rug, Jute Rug, Cushion Cover' },
+    { column: 'category', required: 'YES', description: 'Category name, or "Category > Sub-category" (the product is placed in the last one). Auto-created if it does not exist. E.g. Rugs > Kilim Runner, Cushion Cover' },
     { column: 'description', required: 'no', description: 'Short product description.' },
     { column: 'mrp_inr', required: 'YES', description: 'Maximum Retail Price in INR (without rupee symbol). E.g. 15739. Converted to USD at the store\'s configured INR rate on import — ₹15,739 is about $157 at rate 100, not $15,739.' },
     { column: 'sale_inr', required: 'no', description: 'Sale/current price in INR. Leave blank if same as MRP. Must be lower than MRP.' },
     { column: 'stock', required: 'no', description: 'Stock for the whole product (shared by all sizes; the first row of the product is used). Default 10 if blank. Must be a whole number of 0 or more.' },
     { column: 'size_label', required: 'no', description: 'Size option label. E.g. "2x3 Ft Kilim Rug". A ₹ price in the label is display text only — it never sets the price.' },
     { column: 'size_price_inr', required: 'no', description: 'Price for this size in INR. ALWAYS wins over any price written in the size label; falls back to mrp_inr when blank.' },
-    { column: 'item_group', required: 'no', description: 'Item group name (must match an existing item group exactly). Leave blank to skip.' },
     { column: 'nav_link', required: 'no', description: 'Nav link label (must match an existing nav link exactly). Leave blank to skip.' },
     { column: 'tags', required: 'no', description: 'Comma-separated tags. E.g. "Kilim Rug, Handwoven, Wool". Defaults to the category name if blank.' },
     { column: 'seo_title', required: 'no', description: 'SEO page title. Leave blank to use the product name.' },
@@ -146,7 +145,7 @@ export function buildProductImportTemplate(): Buffer {
  * columns FIRST (so the file re-imports to the same prices/stock/sizes) followed by
  * every field the old export dropped — slug, SKU, status, all options (not just
  * "Size"), images, tags, SEO, materials/care, specs, flags, weight/dimensions,
- * display order, item group/nav link and returns settings. Extra columns are ignored
+ * display order, nav link and returns settings. Extra columns are ignored
  * by the import, so the round-trip is safe: the core columns reproduce the product,
  * the rest is reference data for the owner.
  * With `filters` (the admin list's current filters) only the filtered set is
@@ -160,17 +159,20 @@ export async function exportProductsWorkbook(filters?: ProductListQuery): Promis
   const products = await prisma.product.findMany({
     where: ids ? { id: { in: ids } } : {},
     include: {
-      category: true,
-      itemGroup: { select: { nameEn: true } },
+      category: { include: { parent: { select: { nameEn: true } } } },
       navLink: { select: { labelEn: true } },
+      returnPolicy: true,
       collection: { select: { titleEn: true } },
       options: { include: { values: { orderBy: { position: 'asc' } } }, orderBy: { position: 'asc' } },
       variants: { orderBy: { position: 'asc' } },
       images: { orderBy: { position: 'asc' } },
       specs: { orderBy: { position: 'asc' } },
+      attributeValues: { select: { attributeId: true, valueId: true } },
     },
     orderBy: { displayOrder: 'asc' },
   });
+  // One `attr_<key>` column per active attribute (labels joined by ", "), re-importable.
+  const attrDefs = await prisma.attributeDef.findMany({ where: { isActive: true }, orderBy: [{ position: 'asc' }, { nameEn: 'asc' }], include: { values: true } });
 
   // Image URLs in one query (no per-row/per-product lookup): Cloudinary URL when the
   // media lives there, otherwise the stable /media/:id URL.
@@ -213,14 +215,19 @@ export async function exportProductsWorkbook(filters?: ProductListQuery): Promis
       width_cm: p.dimWidth,
       height_cm: p.dimHeight,
       display_order: p.displayOrder,
-      item_group: p.itemGroup?.nameEn ?? '',
       nav_link: p.navLink?.labelEn ?? '',
       collection: p.collection?.titleEn ?? '',
       barcode: p.barcode ?? '',
       cost_price_usd: p.costPrice != null ? (p.costPrice / 100).toFixed(2) : '',
-      returns_allowed: p.returnsAllowed ? 'yes' : 'no',
-      exchange_allowed: p.exchangeAllowed ? 'yes' : 'no',
-      return_days: p.returnDays,
+      returns_allowed: (p.returnPolicy?.returnsAccepted ?? true) ? 'yes' : 'no',
+      exchange_allowed: (p.returnPolicy?.exchangesAccepted ?? true) ? 'yes' : 'no',
+      return_days: p.returnPolicy?.windowDays ?? 30,
+      ...Object.fromEntries(
+        attrDefs.map((d) => [
+          `attr_${d.key}`,
+          d.values.filter((v) => p.attributeValues.some((pv) => pv.attributeId === d.id && pv.valueId === v.id)).map((v) => v.labelEn).join(', '),
+        ]),
+      ),
     };
     const variantRows = p.variants.length ? p.variants : [null];
     for (const v of variantRows) {
@@ -229,7 +236,7 @@ export async function exportProductsWorkbook(filters?: ProductListQuery): Promis
       }) : undefined;
       rows.push({
         product_name: p.nameEn,
-        category: p.category?.nameEn ?? '',
+        category: p.category ? (p.category.parent ? `${p.category.parent.nameEn} > ${p.category.nameEn}` : p.category.nameEn) : '',
         description: p.descriptionEn,
         mrp_inr: usdMinorToInrRupees(p.basePrice, inr),
         sale_inr: p.baseSalePrice ? usdMinorToInrRupees(p.baseSalePrice, inr) : '',
@@ -264,6 +271,7 @@ export async function exportProductsWorkbook(filters?: ProductListQuery): Promis
     { column: 'options', required: '—', description: 'ALL option values for the variant (e.g. "Colour: Red; Size: 2x3 Ft"), not just Size. Reference only — the import only rebuilds the Size option.' },
     { column: 'images', required: '—', description: 'Image URLs (semicolon-separated). Reference only — the import does not set images.' },
     { column: 'tags / seo_title / seo_description / materials / care / specs', required: '—', description: 'Reference only — the import only reads the short description.' },
+    { column: 'attr_<key> (e.g. attr_shape, attr_room)', required: 'no', description: 'Attributes. One column per attribute; values are the attribute labels, comma-separated (up to its limit). Read back by the import: unknown labels or attributes that do not apply to the category are reported per row and skipped, the product still imports.' },
     { column: 'is_featured / is_bestseller / is_new / weight_g / length_cm / width_cm / height_cm / display_order / item_group / nav_link / returns_allowed / exchange_allowed / return_days', required: '—', description: 'Reference only — kept in the export so nothing is lost, but not read back by the import.' },
   ];
   const wsi = XLSX.utils.json_to_sheet(instructions);

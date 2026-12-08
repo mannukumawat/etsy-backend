@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { route } from '../../shared/http/async-route.js';
 import { getMediaBytes, getCloudinaryUrl } from './media.service.js';
+import { isVideoMime, parseByteRange } from './video.rules.js';
 
 export const mediaRouter = Router();
 
@@ -27,7 +28,25 @@ mediaRouter.get(
     res.setHeader('Content-Security-Policy', "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox");
     res.setHeader('Cache-Control', req.owner ? 'private, no-store' : 'public, max-age=31536000, immutable');
     if (!row.data) { res.status(404).end(); return; }
-    res.setHeader('Content-Length', String(row.data.length));
-    res.send(Buffer.from(row.data));
+    const bytes = Buffer.from(row.data);
+    if (isVideoMime(row.mimeType)) {
+      // Browsers need byte ranges to seek inside a <video>; serve 206 partial content for Range requests.
+      res.setHeader('Accept-Ranges', 'bytes');
+      const range = parseByteRange(req.headers.range, bytes.length);
+      if (range === 'unsatisfiable') {
+        res.status(416).setHeader('Content-Range', `bytes */${bytes.length}`);
+        res.end();
+        return;
+      }
+      if (range) {
+        res.status(206);
+        res.setHeader('Content-Range', `bytes ${range.start}-${range.end}/${bytes.length}`);
+        res.setHeader('Content-Length', String(range.end - range.start + 1));
+        res.end(bytes.subarray(range.start, range.end + 1));
+        return;
+      }
+    }
+    res.setHeader('Content-Length', String(bytes.length));
+    res.send(bytes);
   }),
 );

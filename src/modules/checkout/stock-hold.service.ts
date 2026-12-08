@@ -46,12 +46,21 @@ const defaultDb: StockHoldDb = prisma as unknown as StockHoldDb;
  * (@@index([variantId, expiresAt]) — never a full-table scan). Variants with no
  * live hold are absent from the map (callers treat absence as 0).
  */
-export async function reservedQuantities(variantIds: string[], db: StockHoldDb = defaultDb): Promise<Map<string, number>> {
+export async function reservedQuantities(
+  variantIds: string[],
+  db: StockHoldDb = defaultDb,
+  /** F-3: the buyer's OWN checkout must not be blocked by its own hold — exclude that Razorpay order's holds. */
+  excludeRazorpayOrderId?: string | null,
+): Promise<Map<string, number>> {
   const result = new Map<string, number>();
   if (!variantIds.length) return result;
   const rows = await db.stockHold.groupBy({
     by: ['variantId'],
-    where: { variantId: { in: variantIds }, expiresAt: { gt: new Date() } },
+    where: {
+      variantId: { in: variantIds },
+      expiresAt: { gt: new Date() },
+      ...(excludeRazorpayOrderId ? { NOT: { razorpayOrderId: excludeRazorpayOrderId } } : {}),
+    },
     _sum: { quantity: true },
   });
   for (const row of rows) {

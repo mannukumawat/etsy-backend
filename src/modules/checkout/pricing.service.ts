@@ -32,8 +32,15 @@ export interface ShippingQuote {
   maxDays: number;
 }
 
+/** Country code of the catch-all "Everyone else" zone: it covers every country not listed in another zone. */
+export const EVERYWHERE_ELSE = '*';
+
 function zoneForCountry(zones: ShippingZoneLike[], countryCode: string): ShippingZoneLike | null {
-  return zones.find((z) => parseStringArray(z.countries).includes(countryCode)) ?? null;
+  return (
+    zones.find((z) => parseStringArray(z.countries).includes(countryCode)) ??
+    zones.find((z) => parseStringArray(z.countries).includes(EVERYWHERE_ELSE)) ??
+    null
+  );
 }
 
 /** All shipping methods available to a destination, converted to the given currency. Empty when the
@@ -56,6 +63,45 @@ export function getShippingQuotes(zones: ShippingZoneLike[], countryCode: string
 
 export function getShippingQuote(zones: ShippingZoneLike[], countryCode: string, methodId: 'standard' | 'express', currency: CurrencyConfigLike, freeShipping?: { thresholdMinor: number; subtotalMinor: number }): ShippingQuote | null {
   return getShippingQuotes(zones, countryCode, currency, freeShipping).find((q) => q.id === methodId) ?? null;
+}
+
+/** The zones of one delivery profile — a cart line group that ships under that profile. */
+export interface ShippingGroup {
+  profileId: string;
+  zones: ShippingZoneLike[];
+}
+
+/**
+ * Delivery-profile rule: the cart's lines are grouped by delivery profile, each group is quoted on its own
+ * (zone for the destination country, then the method), and the shopper pays the SUM of the groups' quotes.
+ * A method is offered only when EVERY group offers it (otherwise part of the cart could not ship that way);
+ * its delivery window is the slowest group's window. If any group cannot ship to the destination, nothing
+ * can ("unsupported"). The free-shipping threshold zeroes every group, exactly as before. With ONE group this
+ * is identical to getShippingQuotes, so single-profile stores are unchanged.
+ */
+export function getGroupedShippingQuotes(groups: ShippingGroup[], countryCode: string, currency: CurrencyConfigLike, freeShipping?: { thresholdMinor: number; subtotalMinor: number }): ShippingQuote[] {
+  if (groups.length === 0) return [];
+  const perGroup = groups.map((g) => getShippingQuotes(g.zones, countryCode, currency, freeShipping));
+  if (perGroup.some((quotes) => quotes.length === 0)) return [];
+  const [first, ...rest] = perGroup;
+  const merged: ShippingQuote[] = [];
+  for (const base of first) {
+    const matches = rest.map((quotes) => quotes.find((q) => q.id === base.id));
+    if (matches.some((m) => !m)) continue;
+    const all = [base, ...(matches as ShippingQuote[])];
+    merged.push({
+      id: base.id,
+      label: base.label,
+      amount: all.reduce((sum, q) => sum + q.amount, 0),
+      minDays: Math.max(...all.map((q) => q.minDays)),
+      maxDays: Math.max(...all.map((q) => q.maxDays)),
+    });
+  }
+  return merged;
+}
+
+export function getGroupedShippingQuote(groups: ShippingGroup[], countryCode: string, methodId: 'standard' | 'express', currency: CurrencyConfigLike, freeShipping?: { thresholdMinor: number; subtotalMinor: number }): ShippingQuote | null {
+  return getGroupedShippingQuotes(groups, countryCode, currency, freeShipping).find((q) => q.id === methodId) ?? null;
 }
 
 // --- Tax -------------------------------------------------------------------------------------------

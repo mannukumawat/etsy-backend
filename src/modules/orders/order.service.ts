@@ -1,3 +1,4 @@
+import { emitRestockIfBackInStock } from '../restock-requests/restock-request.service.js';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '../../shared/database/prisma.js';
 import { badRequest, conflict, notFound } from '../../shared/errors/http-error.js';
@@ -25,7 +26,11 @@ import { creditWallet } from '../wallet/wallet.service.js';
 
 const FULFILMENT_ORDER = ['unfulfilled', 'processing', 'shipped', 'delivered'] as const;
 
-export type OrderListSort = 'date' | 'total' | 'number';
+export type OrderListSort = 'date' | 'total' | 'number' | 'dispatch';
+
+/** Dispatch-by filter keys: only orders that still have to ship (unfulfilled / processing) can match. */
+export const DISPATCH_FILTERS = ['overdue', 'today', 'tomorrow', 'week'] as const;
+export type DispatchFilter = (typeof DISPATCH_FILTERS)[number];
 
 export interface OrderListQuery {
   q: string;
@@ -43,6 +48,8 @@ export interface OrderListQuery {
   pending: boolean;
   /** Successfully paid (paid / partially refunded / refunded). */
   paidOnly: boolean;
+  /** Dispatch-by window ('overdue' | 'today' | 'tomorrow' | 'week'); '' or undefined = all. */
+  dispatch?: string;
   sort: OrderListSort;
   dir: 'asc' | 'desc';
   page: number;
@@ -58,7 +65,7 @@ export interface OrderListQuery {
  * is divided by the order's own checkout rate from its stored rate snapshot
  * (`rateSnapshotJson.rates[<currency>]`). Date/number sorts are plain column sorts.
  */
-function buildOrderListWhere(query: OrderListQuery): { sql: string; params: unknown[] } {
+function buildOrderListWhere(query: OrderListQuery, now: Date = new Date()): { sql: string; params: unknown[] } {
   const conds: string[] = [];
   const params: unknown[] = [];
   if (query.status) {
@@ -98,6 +105,22 @@ function buildOrderListWhere(query: OrderListQuery): { sql: string; params: unkn
   if (query.paidOnly) {
     conds.push(`paymentStatus IN ('paid', 'partially_refunded', 'refunded')`);
   }
+  if (query.dispatch && (DISPATCH_FILTERS as readonly string[]).includes(query.dispatch)) {
+    // Day boundaries are UTC (DATETIME(3) values are stored in UTC); bounds are bound parameters.
+    const dayStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+    const at = (days: number) => new Date(dayStart.getTime() + days * 86_400_000);
+    const fmt = (d: Date) => d.toISOString().slice(0, 23).replace('T', ' ');
+    conds.push(`fulfilmentStatus IN ('unfulfilled', 'processing')`);
+    conds.push('dispatchBy IS NOT NULL');
+    if (query.dispatch === 'overdue') {
+      conds.push('dispatchBy < ?');
+      params.push(fmt(now));
+    } else {
+      const [from, to] = query.dispatch === 'today' ? [at(0), at(1)] : query.dispatch === 'tomorrow' ? [at(1), at(2)] : [at(0), at(7)];
+      conds.push('dispatchBy >= ? AND dispatchBy < ?');
+      params.push(fmt(from), fmt(to));
+    }
+  }
   if (query.q) {
     // Escape LIKE wildcards in the search text so '%'/'_' match literally.
     const like = `%${query.q.replace(/[\\%_]/g, (m) => `\\${m}`)}%`;
@@ -111,6 +134,8 @@ function buildOrderListWhere(query: OrderListQuery): { sql: string; params: unkn
 const ORDER_SORT_SQL: Record<OrderListSort, string> = {
   date: 'createdAt',
   number: 'number',
+  // Orders without a dispatch-by date (placed before it existed) sort last when ascending.
+  dispatch: '(dispatchBy IS NULL), dispatchBy',
   total: `(total / COALESCE(NULLIF(CAST(JSON_UNQUOTE(JSON_EXTRACT(rateSnapshotJson, CONCAT('$.rates."', currency, '"'))) AS DECIMAL(20, 8)), 0), 1))`,
 };
 
@@ -233,6 +258,7 @@ async function restockOrderLines(
     const afterRow = await tx.product.findUnique({ where: { id: variant.product.id }, select: { stock: true } });
     const after = afterRow?.stock ?? variant.product.stock + line.quantity;
     const before = after - line.quantity;
+    emitRestockIfBackInStock(variant.product.id, before, after);
     await tx.inventoryAdjustment.create({
       data: {
         productId: variant.product.id,

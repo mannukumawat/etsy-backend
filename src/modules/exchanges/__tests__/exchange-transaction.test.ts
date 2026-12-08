@@ -22,6 +22,8 @@ const mocks = vi.hoisted(() => {
       orderLine: { findUnique: vi.fn() },
       orderEvent: { findFirst: vi.fn(async () => null) },
       product: { findUnique: vi.fn() },
+      returnPolicy: { findFirst: vi.fn(async () => null) },
+      sale: { findMany: vi.fn(async () => []) },
       productVariant: { findUnique: vi.fn() },
       currencyConfig: { findFirst: vi.fn(async () => ({ fractionDigits: 2, roundingIncrement: 100 })) },
       exchangeRequest: { findUnique: vi.fn(), findMany: vi.fn(async () => []) },
@@ -93,8 +95,8 @@ beforeEach(() => {
   mocks.prisma.$transaction.mockImplementation(async (fn: (tx: unknown) => Promise<unknown>) => fn(mocks.tx));
   mocks.prisma.order.findFirst.mockResolvedValue(deliveredOrder);
   mocks.prisma.orderLine.findUnique.mockResolvedValue(line);
-  mocks.prisma.product.findUnique.mockResolvedValue({ exchangeAllowed: true, returnDays: 30 });
-  mocks.prisma.productVariant.findUnique.mockResolvedValue({ price: 10000, salePrice: 12000, productId: 'p-1', product: { stock: 5 } });
+  mocks.prisma.product.findUnique.mockResolvedValue({ returnPolicy: { returnsAccepted: true, exchangesAccepted: true, windowDays: 30 } });
+  mocks.prisma.productVariant.findUnique.mockResolvedValue({ price: 15000, salePrice: 12000, productId: 'p-1', product: { stock: 5 } });
   mocks.prisma.currencyConfig.findFirst.mockResolvedValue({ fractionDigits: 2, roundingIncrement: 100 });
   mocks.prisma.exchangeRequest.findUnique.mockResolvedValue(exchangeRow());
   mocks.prisma.exchangeRequest.findMany.mockResolvedValue([]);
@@ -150,6 +152,18 @@ describe('requestExchange transaction (H15 + H16)', () => {
 
     await expect(requestExchange('cust-1', input)).rejects.toMatchObject({ code: 'conflict' });
     expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('rejects an exchange when the product policy does not accept exchanges', async () => {
+    mocks.prisma.product.findUnique.mockResolvedValue({ returnPolicy: { returnsAccepted: true, exchangesAccepted: false, windowDays: 30 } });
+    await expect(requestExchange('cust-1', input)).rejects.toMatchObject({ code: 'conflict', message: 'This product is not eligible for exchanges.' });
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('a product without its own policy follows the default policy', async () => {
+    mocks.prisma.product.findUnique.mockResolvedValue({ returnPolicy: null });
+    mocks.prisma.returnPolicy.findFirst.mockResolvedValue({ returnsAccepted: true, exchangesAccepted: false, windowDays: 30 });
+    await expect(requestExchange('cust-1', input)).rejects.toMatchObject({ code: 'conflict', message: 'This product is not eligible for exchanges.' });
   });
 });
 

@@ -9,10 +9,12 @@ const mocks = vi.hoisted(() => {
   process.env.JWT_SECRET ??= 'test-only-jwt-secret-0123456789';
   const tx = {
     category: { upsert: vi.fn() },
+    returnPolicy: { create: vi.fn() },
     product: { update: vi.fn(), createMany: vi.fn() },
     productOption: { deleteMany: vi.fn(), createMany: vi.fn() },
     productOptionValue: { deleteMany: vi.fn(), createMany: vi.fn() },
     productVariant: { deleteMany: vi.fn(), createMany: vi.fn() },
+    productAttributeValue: { deleteMany: vi.fn(), createMany: vi.fn() },
   };
   return {
     tx,
@@ -20,8 +22,9 @@ const mocks = vi.hoisted(() => {
       currencyConfig: { findFirst: vi.fn() },
       category: { findMany: vi.fn() },
       product: { findMany: vi.fn(), count: vi.fn() },
-      itemGroup: { findMany: vi.fn().mockResolvedValue([]) },
       navLink: { findMany: vi.fn().mockResolvedValue([]) },
+      returnPolicy: { findMany: vi.fn().mockResolvedValue([]) },
+      attributeDef: { findMany: vi.fn().mockResolvedValue([]) },
       $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn(tx)),
     },
   };
@@ -56,6 +59,30 @@ beforeEach(() => {
 });
 
 describe('importProductsFromWorkbook (C2–C4)', () => {
+  it('reads attr_<key> columns by label: imports valid values, reports unknown labels per row, still imports the product', async () => {
+    mockEmptyCatalog(100);
+    prisma.attributeDef.findMany.mockResolvedValue([
+      { id: 'attr-room', key: 'room', nameEn: 'Room', inputType: 'multi', maxSelect: 2, isActive: true, categories: [], values: [{ id: 'r1', labelEn: 'Kids' }, { id: 'r2', labelEn: 'Living room' }, { id: 'r3', labelEn: 'Office' }] },
+      { id: 'attr-shape', key: 'shape', nameEn: 'Shape', inputType: 'single', maxSelect: null, isActive: true, categories: [], values: [{ id: 's1', labelEn: 'Oval' }] },
+    ]);
+    const rows = rugRows.map((r, i) => ({ ...r, ...(i === 0 ? { attr_room: 'kids, living ROOM, garage', attr_shape: 'Oval', attr_nope: 'x' } : {}) }));
+    const result = await importProductsFromWorkbook(workbook(rows));
+
+    expect(result.imported).toBe(1);
+    expect(result.errors.map((e) => `${e.field}: ${e.message}`)).toEqual([
+      "attr_room: 'garage' is not a value of Room.",
+      "attr_nope: Unknown attribute 'nope'.",
+    ]);
+    const productId = (tx.product.createMany.mock.calls[0][0].data as Array<{ id: string }>)[0].id;
+    expect(tx.productAttributeValue.createMany).toHaveBeenCalledWith({
+      data: [
+        { productId, attributeId: 'attr-room', valueId: 'r1' },
+        { productId, attributeId: 'attr-room', valueId: 'r2' },
+        { productId, attributeId: 'attr-shape', valueId: 's1' },
+      ],
+    });
+  });
+
   it('converts ₹15,739 to $157.39 (15739 USD cents) at rate 100 and creates a draft', async () => {
     mockEmptyCatalog(100);
     const result = await importProductsFromWorkbook(workbook(rugRows));

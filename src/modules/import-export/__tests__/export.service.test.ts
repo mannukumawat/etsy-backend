@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => {
     productOption: { deleteMany: vi.fn(), createMany: vi.fn() },
     productOptionValue: { deleteMany: vi.fn(), createMany: vi.fn() },
     productVariant: { deleteMany: vi.fn(), createMany: vi.fn() },
+    returnPolicy: { create: vi.fn() },
   };
   return {
     tx,
@@ -21,8 +22,9 @@ const mocks = vi.hoisted(() => {
       category: { findMany: vi.fn() },
       product: { findMany: vi.fn(), count: vi.fn() },
       media: { findMany: vi.fn() },
-      itemGroup: { findMany: vi.fn().mockResolvedValue([]) },
       navLink: { findMany: vi.fn().mockResolvedValue([]) },
+      attributeDef: { findMany: vi.fn().mockResolvedValue([]) },
+      returnPolicy: { findMany: vi.fn().mockResolvedValue([]) },
       $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn(tx)),
     },
   };
@@ -63,11 +65,8 @@ function exportedProduct() {
     dimHeight: null,
     displayOrder: 10,
     stock: 3,
-    returnsAllowed: true,
-    exchangeAllowed: true,
-    returnDays: 30,
+    returnPolicy: { returnsAccepted: true, exchangesAccepted: true, windowDays: 30 },
     category: { nameEn: 'Kilim Rug' },
-    itemGroup: { nameEn: 'Rugs' },
     navLink: { labelEn: 'Shop rugs' },
     options: [
       {
@@ -128,7 +127,6 @@ describe('exportProductsWorkbook (H6)', () => {
       is_new: 'yes',
       weight_g: 500,
       display_order: 10,
-      item_group: 'Rugs',
       nav_link: 'Shop rugs',
       returns_allowed: 'yes',
       return_days: 30,

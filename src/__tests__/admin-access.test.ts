@@ -64,7 +64,13 @@ function collectRoutes(stack: Layer[], prefix = ''): Array<{ method: string; pat
 
 const app: Express = createApp();
 const adminRoutes = collectRoutes((app as unknown as { _router: { stack: Layer[] } })._router.stack).filter(
-  (r) => r.path.startsWith('/api/admin') && !['/api/admin/auth/login', '/api/admin/auth/logout'].includes(r.path),
+  (r) => r.path.startsWith('/api/admin') && ![
+    '/api/admin/auth/login',
+    '/api/admin/auth/logout',
+    // Public by design: the owner cannot sign in to request/confirm a password reset.
+    '/api/admin/auth/forgot-password',
+    '/api/admin/auth/reset-password',
+  ].includes(r.path),
 );
 
 describe('every /api/admin route requires the owner', () => {

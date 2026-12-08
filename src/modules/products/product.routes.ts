@@ -17,7 +17,6 @@ export function parseProductListQuery(query: Record<string, unknown>): ProductLi
     flag: String(query.flag ?? '').trim(),
     sort: String(query.sort ?? 'updated').trim(),
     dir: query.dir === 'asc' ? 'asc' : 'desc',
-    itemGroup: String(query.itemGroup ?? '').trim(),
     navLink: String(query.navLink ?? '').trim(),
     page: parsePage(query.page),
     pageSize: parsePageSize(query.pageSize),
@@ -115,7 +114,7 @@ productRouter.delete(
   '/all',
   route(async (req, res) => {
     const query = parseProductListQuery(req.query as Record<string, unknown>);
-    const hasFilters = Boolean(query.q || query.status || query.category || query.stock || query.flag || query.itemGroup);
+    const hasFilters = Boolean(query.q || query.status || query.category || query.stock || query.flag);
     const { deleted } = await deleteAllProducts(req.owner!.email, hasFilters ? query : undefined);
     res.json({ ok: true, deleted });
   }),

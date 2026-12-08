@@ -20,6 +20,12 @@ const mocks = vi.hoisted(() => {
     prisma: {
       product: { findMany: vi.fn(), count: vi.fn(), groupBy: vi.fn() },
       category: { findMany: vi.fn() },
+      productAttributeValue: { groupBy: vi.fn().mockResolvedValue([]) },
+      attributeDef: { findMany: vi.fn().mockResolvedValue([]) },
+      sale: { findMany: vi.fn().mockResolvedValue([]) },
+      returnPolicy: { findFirst: vi.fn().mockResolvedValue(null) },
+      processingProfile: { findFirst: vi.fn().mockResolvedValue(null) },
+      storeSettings: { findUnique: vi.fn().mockResolvedValue({ lowStockThreshold: 5 }) },
       review: { groupBy: vi.fn() },
       $queryRaw: vi.fn(),
     },
@@ -62,6 +68,7 @@ describe('listStorefrontProducts pagination', () => {
     expect(res.facets).toEqual({
       categories: { ceramics: 25 },
       availability: { in_stock: 20, out_of_stock: 5 },
+      attributes: [],
     });
     expect(mocks.prisma.product.findMany).toHaveBeenCalledWith(
       expect.objectContaining({ skip: 12, take: 12 }),
@@ -88,6 +95,33 @@ describe('listStorefrontProducts pagination', () => {
     expect(mocks.prisma.product.findMany).toHaveBeenCalledWith(
       expect.objectContaining({ skip: 1176, take: 12 }),
     );
+  });
+
+  it('filters by attributes: AND across attributes, OR within one', async () => {
+    await listStorefrontProducts({ ...base, page: 1, limit: 12, attrFilters: { 'attr-shape': ['v1', 'v2'], 'attr-room': ['v9'] } });
+    const where = mocks.prisma.product.findMany.mock.calls[0][0].where as { AND: unknown[] };
+    expect(where.AND).toEqual([
+      { attributeValues: { some: { attributeId: 'attr-shape', valueId: { in: ['v1', 'v2'] } } } },
+      { attributeValues: { some: { attributeId: 'attr-room', valueId: { in: ['v9'] } } } },
+    ]);
+  });
+
+  it('returns attribute facets counted over the set without the attribute filter, hiding empty values', async () => {
+    mocks.prisma.productAttributeValue.groupBy.mockResolvedValue([
+      { attributeId: 'attr-shape', valueId: 'v1', _count: { _all: 4 } },
+      { attributeId: 'attr-shape', valueId: 'v2', _count: { _all: 1 } },
+    ]);
+    mocks.prisma.attributeDef.findMany.mockResolvedValue([
+      { id: 'attr-shape', nameEn: 'Shape', inputType: 'single', values: [{ id: 'v1', labelEn: 'Circle' }, { id: 'v2', labelEn: 'Oval' }, { id: 'v3', labelEn: 'Square' }] },
+    ]);
+    const res = await listStorefrontProducts({ ...base, page: 1, limit: 12, attrFilters: { 'attr-shape': ['v1'] } });
+    expect(res.facets.attributes).toEqual([
+      { id: 'attr-shape', name: 'Shape', inputType: 'single', values: [{ id: 'v1', label: 'Circle', count: 4 }, { id: 'v2', label: 'Oval', count: 1 }] },
+    ]);
+    // The facet query is built from the base filters, not from the attribute filter.
+    const facetWhere = mocks.prisma.productAttributeValue.groupBy.mock.calls[0][0].where.product as Record<string, unknown>;
+    expect(facetWhere.AND).toBeUndefined();
+    mocks.prisma.productAttributeValue.groupBy.mockResolvedValue([]);
   });
 
   it('uses the list-only select, not the full hydration (M6)', async () => {

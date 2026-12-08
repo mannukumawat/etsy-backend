@@ -7,12 +7,15 @@ const mocks = vi.hoisted(() => {
   process.env.DATABASE_URL ??= 'mysql://test:test@localhost:3306/test';
   process.env.JWT_SECRET ??= 'test-only-jwt-secret-0123456789';
   const tx = {
-    product: { create: vi.fn(), update: vi.fn(), deleteMany: vi.fn(), findUnique: vi.fn().mockResolvedValue({ stock: 0 }) },
+    product: { create: vi.fn(), update: vi.fn(), updateMany: vi.fn().mockResolvedValue({ count: 1 }), deleteMany: vi.fn(), findUnique: vi.fn().mockResolvedValue({ stock: 0 }) },
     productImage: { deleteMany: vi.fn(), createMany: vi.fn() },
+    productVideo: { deleteMany: vi.fn(), createMany: vi.fn() },
     productOption: { deleteMany: vi.fn(), create: vi.fn() },
     productOptionValue: { deleteMany: vi.fn() },
     productVariant: { deleteMany: vi.fn(), createMany: vi.fn(), findMany: vi.fn().mockResolvedValue([]) },
     productSpec: { deleteMany: vi.fn(), createMany: vi.fn() },
+    productPersonalisation: { deleteMany: vi.fn(), create: vi.fn() },
+    productAttributeValue: { deleteMany: vi.fn(), createMany: vi.fn() },
     inventoryAdjustment: { createMany: vi.fn(), create: vi.fn() },
     $executeRawUnsafe: vi.fn(),
   };
@@ -22,7 +25,10 @@ const mocks = vi.hoisted(() => {
       owner: { findUnique: vi.fn() },
       revokedSession: { findUnique: vi.fn().mockResolvedValue(null) },
       product: { findMany: vi.fn(), findUnique: vi.fn(), findUniqueOrThrow: vi.fn(), update: vi.fn() },
-      category: { findUnique: vi.fn() },
+      category: { findUnique: vi.fn(), findMany: vi.fn().mockResolvedValue([]) },
+      attributeDef: { findMany: vi.fn().mockResolvedValue([]) },
+      returnPolicy: { findUnique: vi.fn(), findFirst: vi.fn().mockResolvedValue({ id: 'rpol_11_30' }) },
+      processingProfile: { findUnique: vi.fn() },
       productVariant: { findMany: vi.fn() },
       media: { findMany: vi.fn() },
       storeSettings: { findUnique: vi.fn() },
@@ -64,7 +70,7 @@ describe('admin products (/api/admin/products)', () => {
     vi.clearAllMocks();
     mocks.prisma.owner.findUnique.mockImplementation(findOwner);
     mocks.prisma.$transaction.mockImplementation(async (fn: (tx: unknown) => Promise<unknown>) => fn(mocks.tx));
-    mocks.prisma.category.findUnique.mockResolvedValue({ id: 'ceramics', isActive: true });
+    mocks.prisma.category.findUnique.mockResolvedValue({ id: 'ceramics', isActive: true, _count: { children: 0 }, parent: null });
     mocks.prisma.productVariant.findMany.mockResolvedValue([]);
     mocks.prisma.media.findMany.mockResolvedValue([{ id: 'm_1' }]);
     mocks.prisma.storeSettings.findUnique.mockResolvedValue({ lowStockThreshold: 5 });
@@ -122,8 +128,9 @@ describe('admin products (/api/admin/products)', () => {
   describe('GET /', () => {
     it('lists products with server-side pagination, filters and sort (H16)', async () => {
       mocks.prisma.product.findMany.mockResolvedValue([productRow()]);
+      mocks.prisma.category.findMany.mockResolvedValue([{ id: 'runner' }]);
 
-      const res = await request(app).get('/api/admin/products?q=%20Mug%20&status=active&itemGroup=pots&sort=name&dir=asc&page=2&pageSize=5').set('Cookie', session.cookie);
+      const res = await request(app).get('/api/admin/products?q=%20Mug%20&status=active&category=rugs&sort=name&dir=asc&page=2&pageSize=5').set('Cookie', session.cookie);
 
       expect(res.status).toBe(200);
       expect(res.body.total).toBe(1);
@@ -135,10 +142,10 @@ describe('admin products (/api/admin/products)', () => {
       const idSql = String(mocks.prisma.$queryRawUnsafe.mock.calls[1][0]);
       expect(idSql).toContain("status = ?");
       expect(idSql).toContain('searchText LIKE ?');
-      expect(idSql).toContain('itemGroupId = ?');
+      expect(idSql).toContain('categoryId IN (?, ?)'); // a parent category also matches its sub-categories
       expect(idSql).toContain('ORDER BY nameEn ASC');
       expect(idSql).toContain('LIMIT ? OFFSET ?');
-      expect(mocks.prisma.$queryRawUnsafe.mock.calls[1].slice(1)).toEqual(['active', '%mug%', 'pots', 5, 0]);
+      expect(mocks.prisma.$queryRawUnsafe.mock.calls[1].slice(1)).toEqual(['active', '%mug%', 'rugs', 'runner', 5, 0]);
       expect(mocks.prisma.product.findMany).toHaveBeenCalledWith({ where: { id: { in: ['p-test-mug'] } }, include: PRODUCT_INCLUDE });
     });
 
@@ -162,10 +169,11 @@ describe('admin products (/api/admin/products)', () => {
 
       expect(Object.keys(res.body.items[0]).sort()).toEqual(
         [
-          'id', 'slug', 'status', 'name', 'shortDescription', 'description', 'categoryId', 'itemGroupId', 'navLinkId', 'tags',
-          'basePrice', 'baseSalePrice', 'images', 'options', 'variants', 'weight', 'dimensions', 'specs', 'materials', 'care',
-          'returnsAllowed', 'exchangeAllowed', 'returnDays', 'isFeatured', 'isBestseller', 'isNew', 'displayOrder', 'seo',
-          'createdAt', 'updatedAt', 'stock', 'barcode', 'collectionId', 'costPrice',
+          'attributes', 'id', 'slug', 'status', 'name', 'shortDescription', 'description', 'categoryId', 'navLinkId', 'tags',
+          'basePrice', 'baseSalePrice', 'images', 'videos', 'options', 'variants', 'weight', 'dimensions', 'specs', 'materials', 'care',
+          'returnsAllowed', 'exchangeAllowed', 'returnDays', 'returnPolicyId', 'processingProfileId', 'shippingProfileId', 'regionalPricingEnabled', 'isFeatured', 'isBestseller', 'isNew', 'displayOrder', 'seo',
+          'createdAt', 'updatedAt', 'stock', 'barcode', 'collectionId', 'costPrice', 'personalisations',
+          'allowRestockRequests', 'allowOffers', 'pendingRestockRequests',
         ].sort(),
       );
     });
@@ -228,7 +236,7 @@ describe('admin products (/api/admin/products)', () => {
 
       expect(res.status).toBe(201);
       expect(res.body.id).toBe('p-test-mug');
-      expect(mocks.prisma.category.findUnique).toHaveBeenCalledWith({ where: { id: 'ceramics' }, select: { id: true, isActive: true } });
+      expect(mocks.prisma.category.findUnique).toHaveBeenCalledWith({ where: { id: 'ceramics' }, select: { id: true, isActive: true, _count: { select: { children: true } }, parent: { select: { isActive: true } } } });
       expect(mocks.prisma.productVariant.findMany).toHaveBeenCalledWith({
         where: { sku: { in: ['TEST-MUG-1'] } },
         select: { sku: true, product: { select: { nameEn: true } } },
@@ -247,7 +255,6 @@ describe('admin products (/api/admin/products)', () => {
           descriptionEn: '',
           descriptionHi: '',
           categoryId: 'ceramics',
-          itemGroupId: null,
           navLinkId: null,
           tags: '[]',
           nameSearch: 'test mug',
@@ -262,9 +269,12 @@ describe('admin products (/api/admin/products)', () => {
           materialsHi: '',
           careEn: '',
           careHi: '',
-          returnsAllowed: true,
-          exchangeAllowed: true,
-          returnDays: 30,
+          returnPolicyId: 'rpol_11_30',
+          processingProfileId: null,
+          shippingProfileId: null,
+          regionalPricingEnabled: false,
+          allowRestockRequests: false,
+          allowOffers: false,
           weightValue: null,
           weightUnit: 'g',
           dimLength: null,
@@ -290,13 +300,50 @@ describe('admin products (/api/admin/products)', () => {
       expect(mocks.tx.productSpec.createMany).not.toHaveBeenCalled();
     });
 
+    it('saves validated attributes in the same transaction (category inheritance via the parent chain)', async () => {
+      mocks.prisma.product.findUniqueOrThrow.mockResolvedValue(productRow());
+      mocks.prisma.category.findUnique.mockResolvedValue({ id: 'ceramics', parentId: 'home', isActive: true, _count: { children: 0 }, parent: null });
+      mocks.prisma.attributeDef.findMany.mockResolvedValue([
+        { id: 'attr-room', key: 'room', nameEn: 'Room', inputType: 'multi', maxSelect: 2, isActive: true, values: [{ id: 'r1' }, { id: 'r2' }], categories: [{ categoryId: 'home' }] },
+      ]);
+
+      const res = await write(request(app).post('/api/admin/products')).send({ ...validProductBody(), attributes: { 'attr-room': ['r1', 'r2'] } });
+
+      expect(res.status).toBe(201);
+      expect(mocks.tx.productAttributeValue.deleteMany).toHaveBeenCalledWith({ where: { productId: 'p-test-mug' } });
+      expect(mocks.tx.productAttributeValue.createMany).toHaveBeenCalledWith({
+        data: [
+          { productId: 'p-test-mug', attributeId: 'attr-room', valueId: 'r1' },
+          { productId: 'p-test-mug', attributeId: 'attr-room', valueId: 'r2' },
+        ],
+      });
+    });
+
+    it('answers 400 on attributes.<id> when an attribute does not apply or has too many values', async () => {
+      mocks.prisma.attributeDef.findMany.mockResolvedValue([
+        { id: 'attr-room', key: 'room', nameEn: 'Room', inputType: 'multi', maxSelect: 1, isActive: true, values: [{ id: 'r1' }, { id: 'r2' }], categories: [{ categoryId: 'other' }] },
+      ]);
+      const res = await write(request(app).post('/api/admin/products')).send({ ...validProductBody(), attributes: { 'attr-room': ['r1', 'r2'] } });
+      expect(res.status).toBe(400);
+      expect(res.body.error.issues).toEqual([{ path: 'attributes.attr-room', message: 'Room does not apply to this category.' }]);
+      expect(mocks.prisma.$transaction).not.toHaveBeenCalled();
+    });
+
     it('answers 400 with field issues for an invalid body, before any lookup', async () => {
       const res = await write(request(app).post('/api/admin/products')).send({});
       expect(res.status).toBe(400);
       expect(res.body.error.code).toBe('validation');
       expect(res.body.error.message).toBe('Please fix the highlighted fields.');
-      expect(res.body.error.issues.map((i: { path: string }) => i.path)).toEqual(expect.arrayContaining(['slug', 'name', 'categoryId', 'basePrice', 'variants']));
+      expect(res.body.error.issues.map((i: { path: string }) => i.path)).toEqual(expect.arrayContaining(['slug', 'name', 'basePrice', 'variants']));
       expect(mocks.prisma.category.findUnique).not.toHaveBeenCalled();
+      expect(mocks.prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('answers 400 when the category has sub-categories (products live on leaf categories only)', async () => {
+      mocks.prisma.category.findUnique.mockResolvedValue({ id: 'rugs', isActive: true, _count: { children: 2 }, parent: null });
+      const res = await write(request(app).post('/api/admin/products')).send(validProductBody());
+      expect(res.status).toBe(400);
+      expect(res.body.error.issues).toEqual([{ path: 'categoryId', message: 'Choose a sub-category.' }]);
       expect(mocks.prisma.$transaction).not.toHaveBeenCalled();
     });
 
@@ -309,7 +356,7 @@ describe('admin products (/api/admin/products)', () => {
     });
 
     it('answers 409 when publishing into an inactive category', async () => {
-      mocks.prisma.category.findUnique.mockResolvedValue({ id: 'ceramics', isActive: false });
+      mocks.prisma.category.findUnique.mockResolvedValue({ id: 'ceramics', isActive: false, _count: { children: 0 }, parent: null });
       const res = await write(request(app).post('/api/admin/products')).send(activeBody());
       expect(res.status).toBe(409);
       expect(res.body).toEqual({

@@ -6,6 +6,7 @@ import { badRequest, notFound } from '../../shared/errors/http-error.js';
 import { env, isCloudinaryConfigured } from '../../shared/config/env.js';
 import { errorMessage, logger } from '../../shared/observability/logger.js';
 import type { MediaUploadInput, MediaUrlImportInput } from './media.schema.js';
+import { MAX_VIDEO_BYTES_CLOUDINARY, MAX_VIDEO_BYTES_DB, assertValidVideoUpload } from './video.rules.js';
 
 if (isCloudinaryConfigured) {
   cloudinary.config({
@@ -75,8 +76,10 @@ async function downloadImage(rawUrl: string): Promise<{ data: Buffer; mimeType: 
  * `getMediaBytes`), which is the only case that needs to see not-yet-published art.
  */
 async function isMediaPublic(id: string): Promise<boolean> {
-  const [productImage, categoryImage, logo, collectionHero, collectionCircle, homepage, customerAvatar] = await Promise.all([
+  const [productImage, productVideo, categoryImage, logo, collectionHero, collectionCircle, homepage, customerAvatar] = await Promise.all([
     prisma.productImage.findFirst({ where: { mediaId: id, product: { status: 'active', category: { isActive: true } } }, select: { id: true } }),
+    // A product video or its poster frame is public while its product is.
+    prisma.productVideo.findFirst({ where: { OR: [{ mediaId: id }, { posterMediaId: id }], product: { status: 'active', category: { isActive: true } } }, select: { id: true } }),
     prisma.category.findFirst({ where: { isActive: true, OR: [{ imageId: id }, { bannerId: id }] }, select: { id: true } }),
     prisma.storeSettings.findFirst({ where: { id: 'singleton', logoId: id }, select: { id: true } }),
     prisma.collection.findFirst({ where: { status: 'published', heroImageId: id }, select: { id: true } }),
@@ -84,7 +87,7 @@ async function isMediaPublic(id: string): Promise<boolean> {
     prisma.homepageContent.findUnique({ where: { id: 'singleton' }, select: { publishedJson: true } }),
     prisma.customer.findFirst({ where: { avatarUrl: { contains: `/media/${id}` }, deletedAt: null }, select: { id: true } }),
   ]);
-  if (productImage || categoryImage || logo || collectionHero || collectionCircle || customerAvatar) return true;
+  if (productImage || productVideo || categoryImage || logo || collectionHero || collectionCircle || customerAvatar) return true;
   if (homepage?.publishedJson?.includes(`"${id}"`)) return true;
 
   // A variant's own image set (ProductVariant.imageIds, a JSON array) is checked separately: the
@@ -220,15 +223,16 @@ export async function importMediaFromUrl(input: MediaUrlImportInput) {
  * Foreign key references (product images, categories, collections, settings) are safely detached.
  */
 export async function deleteMedia(id: string): Promise<{ detached: number }> {
-  const row = await prisma.media.findUnique({ where: { id }, select: { id: true, cloudinaryId: true } });
+  const row = await prisma.media.findUnique({ where: { id }, select: { id: true, cloudinaryId: true, mimeType: true } });
   if (row?.cloudinaryId && isCloudinaryConfigured) {
-    await cloudinary.uploader.destroy(row.cloudinaryId).catch((err) => {
+    await cloudinary.uploader.destroy(row.cloudinaryId, { resource_type: row.mimeType.startsWith('video/') ? 'video' : 'image' }).catch((err) => {
       logger.warn('cloudinary destroy failed for deleted media', { mediaId: id, cloudinaryId: row.cloudinaryId, error: errorMessage(err) });
     });
   }
 
   const detached = await prisma.$transaction(async (tx) => {
     const productImages = await tx.productImage.deleteMany({ where: { mediaId: id } });
+    const productVideos = await tx.productVideo.deleteMany({ where: { mediaId: id } });
     await tx.category.updateMany({ where: { imageId: id }, data: { imageId: null } });
     await tx.category.updateMany({ where: { bannerId: id }, data: { bannerId: null } });
     await tx.collection.updateMany({ where: { heroImageId: id }, data: { heroImageId: null } });
@@ -237,7 +241,7 @@ export async function deleteMedia(id: string): Promise<{ detached: number }> {
     if (row) {
       await tx.media.delete({ where: { id } }).catch(() => {});
     }
-    return productImages.count;
+    return productImages.count + productVideos.count;
   });
 
   return { detached };
@@ -255,6 +259,14 @@ export async function getMediaUsages(id: string): Promise<Array<{ kind: string; 
   });
   for (const pi of productImages) {
     usages.push({ kind: 'product', label: `Product: ${pi.product.nameEn}`, href: `/products/${pi.product.id}/edit` });
+  }
+
+  const productVideos = await prisma.productVideo.findMany({
+    where: { OR: [{ mediaId: id }, { posterMediaId: id }] },
+    include: { product: { select: { id: true, nameEn: true } } },
+  });
+  for (const pv of productVideos) {
+    usages.push({ kind: 'product', label: `Product video: ${pv.product.nameEn}`, href: `/products/${pv.product.id}/edit` });
   }
 
   const categories = await prisma.category.findMany({
@@ -294,4 +306,52 @@ export async function updateMediaAlt(id: string, alt: { en: string; hi?: string 
     select: METADATA_SELECT,
   });
   return row;
+}
+
+/** Max video size for the current storage backend (database bytes vs Cloudinary). */
+export function maxVideoBytes(): number {
+  return isCloudinaryConfigured ? MAX_VIDEO_BYTES_CLOUDINARY : MAX_VIDEO_BYTES_DB;
+}
+
+function uploadVideoToCloudinary(data: Buffer, publicId: string): Promise<{ secure_url: string; public_id: string }> {
+  return new Promise((resolve, reject) => {
+    const stream = cloudinary.uploader.upload_stream({ public_id: publicId, folder: 'etcy', resource_type: 'video' }, (error, result) => {
+      if (error || !result) reject(error ?? new Error('Cloudinary returned no result.'));
+      else resolve(result);
+    });
+    stream.end(data);
+  });
+}
+
+/**
+ * Stores one uploaded video (multipart, already in memory). The container is verified from the bytes,
+ * not just the declared type. Poster frames are separate image uploads (the admin captures one client-side).
+ */
+export async function uploadVideo(file: { originalname: string; mimetype: string; buffer: Buffer }, alt: string) {
+  assertValidVideoUpload({ mimeType: file.mimetype, data: file.buffer, maxBytes: maxVideoBytes() });
+  const id = `m_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+  let cloudinaryUrl: string | null = null;
+  let cloudinaryId: string | null = null;
+  if (isCloudinaryConfigured) {
+    const result = await uploadVideoToCloudinary(file.buffer, id);
+    cloudinaryUrl = result.secure_url;
+    cloudinaryId = result.public_id;
+  }
+  return prisma.media.create({
+    data: {
+      id,
+      fileName: file.originalname.slice(0, 200) || 'video',
+      mimeType: file.mimetype,
+      sizeBytes: file.buffer.length,
+      width: null,
+      height: null,
+      altEn: alt.trim().slice(0, 200),
+      altHi: '',
+      data: cloudinaryUrl ? null : file.buffer,
+      cloudinaryUrl,
+      cloudinaryId,
+      source: 'upload',
+    },
+    select: METADATA_SELECT,
+  });
 }
